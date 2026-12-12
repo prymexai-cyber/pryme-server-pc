@@ -52,6 +52,13 @@ function tokenOk(t) {
 const cookies = req => Object.fromEntries(String(req.headers.cookie || '').split(';').map(c => c.trim().split('=')).filter(x => x[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
 const authed = req => tokenOk(cookies(req).pryme_cloud);
 const fails = new Map();
+// same public address (IPv4) or same /64 (IPv6) = same home network
+function sameNet(a, b) {
+  a = String(a || '').replace(/^::ffff:/, ''); b = String(b || '').replace(/^::ffff:/, '');
+  if (!a || !b) return false;
+  if (a.includes(':') && b.includes(':')) return a.split(':').slice(0, 4).join(':') === b.split(':').slice(0, 4).join(':');
+  return a === b;
+}
 const ipOf = req => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
 function blocked(ip) { const f = fails.get(ip); return f && f.n >= 8 && Date.now() - f.t < 15 * 60e3; }
 
@@ -254,7 +261,7 @@ const server = http.createServer(async (req, res) => {
       if (!AGENT_KEY || !safeEq(req.headers['x-agent-key'] || '', AGENT_KEY)) return json(res, 401, { error: 'Bad agent key' });
       const b = await readBody(req, 12e6);
       if (p === '/agent/poll') {
-        agent.last = Date.now(); if (b.status) agent.info = b.status;
+        agent.last = Date.now(); agent.pubIp = ipOf(req); if (b.status) agent.info = b.status;
         if (agent.waiting) { const w = agent.waiting; agent.waiting = null; clearTimeout(w.timer); json(w.res, 200, { cmds: [] }); }
         if (agent.queue.length) return json(res, 200, { cmds: agent.queue.splice(0) });
         const timer = setTimeout(() => { if (agent.waiting && agent.waiting.res === res) { agent.waiting = null; agent.last = Date.now(); json(res, 200, { cmds: [] }); } }, 25000);
@@ -283,11 +290,19 @@ const server = http.createServer(async (req, res) => {
       if (ok) Object.assign(out, {
         user: USER, phase: phase(), online: online(), agentVersion: (agent.info && agent.info.version) || null,
         server: { name: i.name || 'Pryme Server PC', ip: i.ip, mac: i.mac, port: 80 },
-        lanUrl: i.lanUrl || null, mdnsUrl: i.mdnsUrl || null, desktop: !!i.desktop,
+        lanUrl: i.lanUrl || null, mdnsUrl: i.mdnsUrl || null, desktop: !!i.desktop, home: online() && sameNet(ipOf(req), agent.pubIp),
         waker: { online: wakerOnline(), name: waker.name },
         plugType: PT, canWake: PT !== 'none' || wakerOnline(), canWol: !!((agent.info && agent.info.mac) || E.SERVER_MAC), plugCut: E.PLUG_CUT_AFTER_SHUTDOWN === '1', activeJobs: 0,
       });
       return json(res, 200, out);
+    }
+    // Same home network as the server → hand the browser over to the server itself (full speed, no cloud limits)
+    if (p === '/local/handoff' && M === 'POST') {
+      if (!authed(req)) return json(res, 401, { error: 'Please sign in', login: true });
+      const lan = agent.info && agent.info.lanUrl;
+      if (!online() || !lan || !/^http:\/\/[\w.\-]+(:\d+)?$/.test(lan)) return json(res, 409, { error: 'Server is not reachable on your network' });
+      const e = Date.now() + 60000, sig = crypto.createHmac('sha256', AGENT_KEY).update(`handoff|${USER}|${e}`).digest('hex');
+      return json(res, 200, { url: `${lan}/local/handoff?u=${encodeURIComponent(USER)}&e=${e}&s=${sig}` });
     }
     if (p === '/local/login' && M === 'POST') {
       const ip = ipOf(req);
