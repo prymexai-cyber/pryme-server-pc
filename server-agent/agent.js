@@ -522,7 +522,18 @@ function sendWolBat(res, bat) {
   res.end(bat);
 }
 
+const usedHandoffs = new Map();
 async function localRoute(req, res, p, M) {
+  if (p === '/local/handoff' && M === 'GET') {
+    const q = new URL(req.url, 'http://x').searchParams, u = q.get('u') || '', e = Number(q.get('e')) || 0, s = q.get('s') || '';
+    const now = Date.now(); for (const [k, t] of usedHandoffs) if (t < now) usedHandoffs.delete(k);
+    const good = cfg.cloudKey && u === cfg.username && e > now && e < now + 120000 && !usedHandoffs.has(s)
+      && safeEq(s, crypto.createHmac('sha256', cfg.cloudKey).update(`handoff|${u}|${e}`).digest('hex'));
+    if (!good) { res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store' }); return res.end(); }
+    usedHandoffs.set(s, e);
+    res.writeHead(302, { Location: '/', 'Set-Cookie': newSession(), 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+    return res.end();
+  }
   if (p === '/local/state') {
     const ok = sessionOk(req), n = netInfo();
     const out = { configured: true, loggedIn: ok, mode: 'server', version: VERSION };
