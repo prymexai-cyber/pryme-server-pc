@@ -650,6 +650,7 @@ async function health() {
     { id: 'wol', name: 'Wake-on-LAN', on: wol },
     { id: 'cbackup', name: 'Cloud Backup', on: cfg.cloudJobs.length > 0, last: (() => { const l = cfg.cloudJobs.map(j => j.last).filter(Boolean).sort((a, b) => b.at - a.at)[0]; return l ? { at: l.at, ok: l.ok } : null; })() },
     { id: 'ssh', name: 'Remote Terminal (SSH)', on: (await svc('ssh')) || (await svc('ssh.socket')) },
+    { id: 'cockpit', name: 'Server Admin (Cockpit)', on: await svc('cockpit.socket'), url: ip ? `https://${ip}:9090` : null },
   ];
   healthCache = { at: Date.now(), data: { disks: await diskHealth(), services } };
   return { ...healthCache.data, safety: safetyInfo() };
