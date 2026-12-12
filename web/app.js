@@ -200,14 +200,25 @@ function applyMode() {
   $('#upList').closest('.tile').querySelector('h4').lastChild.textContent = sm ? 'This device → server' : 'This PC → server';
 }
 function lanUrl() { const s = S.st || {}; return s.lanUrl || (s.server && s.server.ip ? 'http://' + s.server.ip : null); }
+// At home (same network as the server) Pryme moves you to the server itself automatically — one address, full speed.
+let autoFastTried = false;
+async function goFast(quiet) {
+  try {
+    const r = await call('/local/handoff', { method: 'POST' });
+    if (!quiet) toast('You are on home Wi-Fi — switching to full speed…', 'ok');
+    setTimeout(() => location.assign(r.url), quiet ? 0 : 600);
+    return true;
+  } catch (e) { if (!quiet) toast(e.message, 'err'); return false; }
+}
 function renderFast() {
-  const u = lanUrl(), b = $('#fastBtn');
-  b.classList.toggle('hidden', !S.cloudMode || !u); if (u) { b.href = u; $('#cloudNoteLink').href = u; }
+  $('#fastBtn').classList.add('hidden');
+  const u = lanUrl(); if (u && $('#cloudNoteLink')) $('#cloudNoteLink').href = u;
+  let stay = false; try { stay = sessionStorage.getItem('pryme-stay-cloud') === '1'; } catch {}
+  if (S.cloudMode && S.st && S.st.home && !stay && !autoFastTried) { autoFastTried = true; goFast(false); }
 }
 function fastModal(what) {
-  const u = lanUrl();
-  return modal({ title: 'Use Fast mode for this', text: `${what} goes straight between your device and the server at full speed — no cloud limits. Connect to your home Wi-Fi, then open ${u || 'your server address'}.`, ok: u ? 'Open Fast mode' : 'OK', cancel: 'Close' })
-    .then(ok => { if (ok && u) window.open(u, '_blank', 'noopener'); });
+  if (S.st && S.st.home) return goFast(false);
+  return modal({ title: 'Available on home Wi-Fi', text: `${what} needs a direct connection to the server, so it works when you are on the same Wi-Fi as the server. Pryme switches to it automatically when you are at home.`, ok: 'OK', cancel: 'Close' });
 }
 function plugUrl(p, on) {
   p = p || {}; const ip = String(p.ip || '').trim();
@@ -464,7 +475,7 @@ $('#trEmpty').onclick = () => trashAct('delete', null);
 /* ---------------- Photos ---------------- */
 async function loadPhotos(force) {
   const g = $('#phGrid');
-  if (S.cloudMode) { g.innerHTML = `<div class="fempty">${ico('photo')}<b>Photos open in Fast mode</b>Photos load straight from your server on home Wi-Fi (no cloud limits).<br><br>${lanUrl() ? `<a class="btn primary" href="${esc(lanUrl())}" target="_blank" rel="noopener">${ico('bolt')}Open Fast mode</a>` : ''}</div>`; return; }
+  if (S.cloudMode) { g.innerHTML = `<div class="fempty">${ico('photo')}<b>Photos open on home Wi-Fi</b>Photos load straight from your server when you are on the same Wi-Fi (no cloud limits).<br><br>${S.st && S.st.home ? `<a class="btn primary" href="#" onclick="goFast(false);return false">${ico('bolt')}Open photos</a>` : 'Open Pryme on your home Wi-Fi to see them.'}</div>`; return; }
   if (S.phase !== 'online') { g.innerHTML = `<div class="fempty">${ico('power')}<b>Server is off</b>Turn it on to see your photos.</div>`; return; }
   const sel = $('#phRoot'), cur = sel.value || '/';
   sel.innerHTML = `<option value="/">All drives</option>` + (S.drives || []).map(d => `<option value="${esc(d.path)}">${esc(d.name)}</option>`).join('');
