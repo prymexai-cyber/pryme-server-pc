@@ -404,8 +404,8 @@ async function pollHealth(force) {
   } catch {} finally { healthBusy = false; }
 }
 setInterval(() => { if (S.tab === 'home') pollHealth(); }, 5000);
-const APP_IC = { cbackup: '☁️', samba: '🗂️', smart: '🩺', backup: '🔁', jellyfin: '🎬', cloud: '☁️', wol: '⚡', ssh: '⌨️' };
-const APP_TXT = { cbackup: 'Google Drive · OneDrive · iCloud', samba: 'Map as a network drive in File Explorer', smart: 'Warns before a disk fails', backup: 'Copies a folder to another drive every day', jellyfin: 'Watch movies & music on TV / phone', cloud: 'Open Pryme from anywhere', wol: 'Power On over the network', ssh: 'Command line from your laptop' };
+const APP_IC = { cbackup: '☁️', samba: '🗂️', smart: '🩺', backup: '🔁', jellyfin: '🎬', cloud: '☁️', wol: '⚡', ssh: '⌨️', cockpit: '🖥️' };
+const APP_TXT = { cbackup: 'Google Drive · OneDrive · iCloud', samba: 'Map as a network drive in File Explorer', smart: 'Warns before a disk fails', backup: 'Copies a folder to another drive every day', jellyfin: 'Watch movies & music on TV / phone', cloud: 'Open Pryme from anywhere', wol: 'Power On over the network', ssh: 'Command line from your laptop', cockpit: 'Services, logs, updates & VMs in your browser' };
 function renderHealth() {
   const h = S.health, online = S.phase === 'online';
   const binTxt = S.trash ? fmtBytes(S.trash.size) : '—';
