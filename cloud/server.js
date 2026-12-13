@@ -15,7 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const VERSION = '3.1.0';
+const VERSION = '3.2.0';
 const E = process.env;
 const PORT = Number(E.PORT) || 10000;
 const USER = E.PRYME_USERNAME || '';
@@ -44,13 +44,23 @@ function readBody(req, limit = 1e6) {
 /* ---------------- sessions + login protection ---------------- */
 // Sessions are signed (HMAC) so they survive Render restarts.
 const SECRET = sha('pryme|' + AGENT_KEY + '|' + PASS);
-function makeToken() { const exp = Date.now() + 30 * 864e5; const p = `${exp}.${crypto.randomBytes(8).toString('hex')}`; return p + '.' + crypto.createHmac('sha256', SECRET).update(p).digest('hex'); }
+// kind: o = owner (Render login) · a = administrator · u = user (accounts made in Control Panel → User & Group)
+function makeToken(name, kind) {
+  const exp = Date.now() + 30 * 864e5;
+  const p = `${exp}.${crypto.randomBytes(8).toString('hex')}.${Buffer.from(String(name || USER)).toString('hex')}.${kind || 'o'}`;
+  return p + '.' + crypto.createHmac('sha256', SECRET).update(p).digest('hex');
+}
 function tokenOk(t) {
-  const m = /^(\d+)\.([0-9a-f]+)\.([0-9a-f]{64})$/.exec(t || ''); if (!m) return false;
-  return Number(m[1]) > Date.now() && safeEq(m[3], crypto.createHmac('sha256', SECRET).update(`${m[1]}.${m[2]}`).digest('hex'));
+  let m = /^(\d+)\.([0-9a-f]+)\.([0-9a-f]{64})$/.exec(t || '');
+  if (m) return Number(m[1]) > Date.now() && safeEq(m[3], crypto.createHmac('sha256', SECRET).update(`${m[1]}.${m[2]}`).digest('hex')) ? { name: USER, admin: true, owner: true } : null;
+  m = /^(\d+)\.([0-9a-f]+)\.([0-9a-f]{2,128})\.([oau])\.([0-9a-f]{64})$/.exec(t || '');
+  if (!m || Number(m[1]) <= Date.now()) return null;
+  if (!safeEq(m[5], crypto.createHmac('sha256', SECRET).update(`${m[1]}.${m[2]}.${m[3]}.${m[4]}`).digest('hex'))) return null;
+  return { name: Buffer.from(m[3], 'hex').toString(), admin: m[4] !== 'u', owner: m[4] === 'o' };
 }
 const cookies = req => Object.fromEntries(String(req.headers.cookie || '').split(';').map(c => c.trim().split('=')).filter(x => x[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
 const authed = req => tokenOk(cookies(req).pryme_cloud);
+const cookieFor = (name, kind) => `pryme_cloud=${makeToken(name, kind)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${30 * 86400}`;
 const fails = new Map();
 // same public address (IPv4) or same /64 (IPv6) = same home network
 function sameNet(a, b) {
@@ -65,18 +75,32 @@ function blocked(ip) { const f = fails.get(ip); return f && f.n >= 8 && Date.now
 /* ---------------- agent link (long-poll) ---------------- */
 const agent = { last: 0, info: null, waiting: null, queue: [], pending: new Map() };
 const online = () => Date.now() - agent.last < 40000 || !!agent.waiting;
+// relayed transfers (see /api/upload, /api/download and /agent/blob, /agent/push)
+const blobs = new Map(), pipes = new Map();
+const PIECE_MAX = 16 * 1024 * 1024 + 1024;
+const PASS_HEAD = new Set(['content-type', 'content-length', 'content-disposition', 'content-range', 'accept-ranges', 'last-modified', 'cache-control']);
+function readRaw(req, limit) {
+  return new Promise((ok, bad) => {
+    const ch = []; let n = 0;
+    req.on('data', d => { n += d.length; if (n > limit) { bad(Object.assign(new Error('Piece too big'), { code: 413 })); req.destroy(); } else ch.push(d); });
+    req.on('end', () => ok(Buffer.concat(ch))); req.on('error', bad);
+  });
+}
 function flush() {
   if (!agent.waiting || !agent.queue.length) return;
   const { res, timer } = agent.waiting; agent.waiting = null; clearTimeout(timer);
   json(res, 200, { cmds: agent.queue.splice(0) });
 }
-function rpc(op, args = {}, timeout = 20000) {
+function rpc(op, args = {}, timeout = 20000, who = null, req = null) {
   if (!online()) return Promise.reject(Object.assign(new Error('Server is offline'), { code: 503 }));
   return new Promise((ok, bad) => {
     const id = crypto.randomUUID();
     const timer = setTimeout(() => { agent.pending.delete(id); bad(Object.assign(new Error('Server did not answer'), { code: 504 })); }, timeout);
     agent.pending.set(id, { ok, bad, timer });
-    agent.queue.push({ id, op, args }); flush();
+    const cmd = { id, op, args };
+    if (who && !who.owner) cmd.user = who.name; // the owner (Render login) = the server's owner account
+    if (req) { cmd.ip = ipOf(req); cmd.ua = String(req.headers['user-agent'] || '').slice(0, 160); }
+    agent.queue.push(cmd); flush();
   });
 }
 
@@ -259,6 +283,28 @@ const server = http.createServer(async (req, res) => {
     /* agent side */
     if (p.startsWith('/agent/')) {
       if (!AGENT_KEY || !safeEq(req.headers['x-agent-key'] || '', AGENT_KEY)) return json(res, 401, { error: 'Bad agent key' });
+      // relayed transfers: the server fetches an uploaded piece / streams a download back up
+      if (p === '/agent/blob' && M === 'GET') {
+        const id = u.searchParams.get('id'), blob = blobs.get(id);
+        if (!blob) return json(res, 404, { error: 'Gone' });
+        blobs.delete(id);
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': blob.length });
+        return res.end(blob);
+      }
+      if (p === '/agent/push' && M === 'POST') {
+        const id = u.searchParams.get('id'), w = pipes.get(id);
+        if (!w) { req.resume(); return json(res, 404, { error: 'Gone' }); }
+        pipes.delete(id); clearTimeout(w.timer);
+        let head = {}; try { head = JSON.parse(Buffer.from(String(req.headers['x-head'] || ''), 'base64').toString()); } catch {}
+        const h = { 'X-Content-Type-Options': 'nosniff' };
+        for (const [k, v] of Object.entries(head)) if (PASS_HEAD.has(k.toLowerCase())) h[k] = v;
+        if (Number(req.headers['x-status']) === 302 && head.Location && String(head.Location).startsWith('/api/')) h.Location = head.Location;
+        w.res.writeHead(Number(req.headers['x-status']) || 200, h);
+        req.pipe(w.res);
+        w.res.on('close', () => req.destroy());
+        req.on('end', () => json(res, 200, { ok: true }));
+        return;
+      }
       const b = await readBody(req, 12e6);
       if (p === '/agent/poll') {
         agent.last = Date.now(); agent.pubIp = ipOf(req); if (b.status) agent.info = b.status;
@@ -285,10 +331,10 @@ const server = http.createServer(async (req, res) => {
     if (!p.startsWith('/api/') && !p.startsWith('/local/')) return serveStatic(res, p);
 
     if (p === '/local/state') {
-      const ok = authed(req), i = agent.info || {};
+      const who = authed(req), ok = !!who, i = agent.info || {};
       const out = { configured: true, loggedIn: ok, mode: 'cloud', version: VERSION };
       if (ok) Object.assign(out, {
-        user: USER, phase: phase(), online: online(), agentVersion: (agent.info && agent.info.version) || null,
+        user: who.name, admin: who.admin, owner: who.owner, phase: phase(), online: online(), agentVersion: (agent.info && agent.info.version) || null,
         server: { name: i.name || 'Pryme Server PC', ip: i.ip, mac: i.mac, port: 80 },
         lanUrl: i.lanUrl || null, mdnsUrl: i.mdnsUrl || null, desktop: !!i.desktop, home: online() && sameNet(ipOf(req), agent.pubIp),
         waker: { online: wakerOnline(), name: waker.name },
@@ -298,11 +344,12 @@ const server = http.createServer(async (req, res) => {
     }
     // Same home network as the server → hand the browser over to the server itself (full speed, no cloud limits)
     if (p === '/local/handoff' && M === 'POST') {
-      if (!authed(req)) return json(res, 401, { error: 'Please sign in', login: true });
+      const who = authed(req);
+      if (!who) return json(res, 401, { error: 'Please sign in', login: true });
       const lan = agent.info && agent.info.lanUrl;
       if (!online() || !lan || !/^http:\/\/[\w.\-]+(:\d+)?$/.test(lan)) return json(res, 409, { error: 'Server is not reachable on your network' });
-      const e = Date.now() + 60000, sig = crypto.createHmac('sha256', AGENT_KEY).update(`handoff|${USER}|${e}`).digest('hex');
-      return json(res, 200, { url: `${lan}/local/handoff?u=${encodeURIComponent(USER)}&e=${e}&s=${sig}` });
+      const e = Date.now() + 60000, sig = crypto.createHmac('sha256', AGENT_KEY).update(`handoff|${who.name}|${e}`).digest('hex');
+      return json(res, 200, { url: `${lan}/local/handoff?u=${encodeURIComponent(who.name)}&e=${e}&s=${sig}` });
     }
     if (p === '/local/login' && M === 'POST') {
       const ip = ipOf(req);
@@ -310,16 +357,29 @@ const server = http.createServer(async (req, res) => {
       const b = await readBody(req);
       if (USER && PASS && safeEq(b.username || '', USER) && safeEq(b.password || '', PASS)) {
         fails.delete(ip);
-        return json(res, 200, { ok: true }, { ...SEC, 'Set-Cookie': `pryme_cloud=${makeToken()}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${30 * 86400}` });
+        return json(res, 200, { ok: true }, { ...SEC, 'Set-Cookie': cookieFor(USER, 'o') });
+      }
+      // other accounts live on the server (Control Panel → User & Group) — ask it
+      if (online() && b.username && b.password) {
+        try {
+          const r = await rpc('auth', { username: String(b.username).slice(0, 64), password: String(b.password).slice(0, 200), ip }, 15000);
+          fails.delete(ip);
+          return json(res, 200, { ok: true }, { ...SEC, 'Set-Cookie': cookieFor(r.name, r.admin ? 'a' : 'u') });
+        } catch (e) { if (e.code !== 401) return json(res, 503, { error: 'Server did not answer — try again' }); }
+      } else if (b.username && USER && !safeEq(b.username, USER)) {
+        await sleep(600); return json(res, 503, { error: 'Your server is off. Only the owner can sign in while it is off.' });
       }
       const f = fails.get(ip) || { n: 0, t: Date.now() }; f.n++; f.t = Date.now(); fails.set(ip, f);
       await sleep(900);
       return json(res, 401, { error: 'Wrong username or password' });
     }
-    if (!authed(req)) return json(res, 401, { error: 'Please sign in', login: true });
+    const S = authed(req);
+    if (!S) return json(res, 401, { error: 'Please sign in', login: true });
+    const adminOnly = () => { if (!S.admin) throw Object.assign(new Error('Only administrators can do this'), { code: 403 }); };
 
     if (p === '/local/logout' && M === 'POST') return json(res, 200, { ok: true }, { 'Set-Cookie': 'pryme_cloud=; Path=/; Max-Age=0; Secure' });
     if (p === '/local/wake' && M === 'POST') {
+      adminOnly();
       if (online()) return json(res, 200, { ok: true, already: true });
       const via = []; let how = 'none', plugErr = null;
       if (wakerOnline()) {
@@ -332,6 +392,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, how, via, waker: via.includes('waker') ? waker.name : null, plugErr, openUrl: how === 'browser' ? E.PLUG_ON_URL : undefined });
     }
     if (p === '/local/plug' && M === 'POST') {
+      adminOnly();
       const b = await readBody(req);
       if (b.action === 'off' && online()) return json(res, 409, { error: 'Server is ON — shut it down first' });
       await plug(b.action !== 'off');
@@ -347,30 +408,48 @@ const server = http.createServer(async (req, res) => {
     if (p === '/local/jobs') return json(res, 200, { jobs: [] });
 
     /* relayed to the server */
-    if (p === '/api/stats') return json(res, 200, await rpc('stats'));
-    if (p === '/api/list') return json(res, 200, await rpc('list', { path: u.searchParams.get('path') || '/' }));
-    if (p === '/api/screen/status') return json(res, 200, await rpc('screenStatus'));
-    if (p === '/api/health') return json(res, 200, await rpc('health', {}, 40000));
-    if (p === '/api/trash') return json(res, 200, await rpc('trash'));
-    if (p === '/api/cloud' && M === 'POST') return json(res, 200, await rpc('cloud', await readBody(req), 150000));
+    if (p === '/api/stats') return json(res, 200, await rpc('stats', {}, 20000, S, req));
+    if (p === '/api/list') return json(res, 200, await rpc('list', { path: u.searchParams.get('path') || '/' }, 20000, S, req));
+    if (p === '/api/screen/status') return json(res, 200, await rpc('screenStatus', {}, 20000, S, req));
+    if (p === '/api/health') return json(res, 200, await rpc('health', {}, 40000, S, req));
+    if (p === '/api/trash') return json(res, 200, await rpc('trash', {}, 20000, S, req));
+    if (p === '/api/cloud' && M === 'POST') return json(res, 200, await rpc('cloud', await readBody(req), 150000, S, req));
     if (p === '/api/screen/snap') {
-      const d = await rpc('snap', {}, 15000);
+      const d = await rpc('snap', {}, 15000, S, req);
       const img = Buffer.from(d.jpeg, 'base64');
       res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': img.length, 'Cache-Control': 'no-store',
         ...(u.searchParams.get('dl') ? { 'Content-Disposition': 'attachment; filename="pryme-screen.jpg"' } : {}) });
       return res.end(img);
     }
     if (M === 'POST') {
-      const op = { '/api/mkdir': 'mkdir', '/api/rename': 'rename', '/api/delete': 'delete', '/api/input': 'input', '/api/power': 'power', '/api/trash/restore': 'trashRestore', '/api/trash/empty': 'trashEmpty' }[p];
+      const op = { '/api/sys': 'sys', '/api/mkdir': 'mkdir', '/api/rename': 'rename', '/api/delete': 'delete', '/api/input': 'input', '/api/power': 'power', '/api/trash/restore': 'trashRestore', '/api/trash/empty': 'trashEmpty' }[p];
       if (op) {
         const b = await readBody(req);
-        const r = await rpc(op, b);
+        const r = await rpc(op, b, op === 'sys' ? 120000 : 20000, S, req);
         if (op === 'power') Object.assign(st, { cmd: r.action, cmdAt: Date.now(), sawOffline: false, wakeAt: 0 });
         return json(res, 200, r);
       }
     }
-    if (['/api/download', '/api/upload', '/api/screen', '/api/walk', '/api/photos', '/api/thumb'].includes(p))
-      return json(res, 409, { error: 'Big transfers use Fast mode — open your server on home Wi-Fi', fast: true, lanUrl: agent.info && agent.info.lanUrl });
+    /* files, photos & thumbnails from anywhere — streamed through the cloud (no Fast mode needed) */
+    if ((p === '/api/download' && (M === 'GET' || M === 'HEAD')) || (p === '/api/thumb' && M === 'GET')) {
+      const id = crypto.randomUUID();
+      const timer = setTimeout(() => { if (pipes.get(id)) { pipes.delete(id); if (!res.headersSent) json(res, 504, { error: 'Server did not answer' }); } }, 90000);
+      pipes.set(id, { res, timer });
+      res.on('close', () => { const w = pipes.get(id); if (w && w.res === res) { clearTimeout(w.timer); pipes.delete(id); } });
+      try { await rpc('push', { id, kind: p === '/api/thumb' ? 'thumb' : 'download', query: u.search, range: req.headers.range || null, head: M === 'HEAD' }, 60000, S, req); }
+      catch (e) { const w = pipes.get(id); if (w) { clearTimeout(w.timer); pipes.delete(id); } if (!res.headersSent) json(res, typeof e.code === 'number' ? e.code : 500, { error: e.message }); }
+      return;
+    }
+    if (p === '/api/upload' && M === 'PUT') {
+      const q = u.searchParams, buf = await readRaw(req, PIECE_MAX);
+      const id = crypto.randomUUID(); blobs.set(id, buf);
+      const t = setTimeout(() => blobs.delete(id), 200000);
+      try { return json(res, 200, await rpc('pull', { id, path: q.get('path'), name: q.get('name'), off: Number(q.get('off')) || 0, total: Number(q.get('total') || buf.length), len: buf.length }, 180000, S, req)); }
+      finally { clearTimeout(t); blobs.delete(id); }
+    }
+    if (p === '/api/photos') return json(res, 200, await rpc('photos', { path: u.searchParams.get('path') || '/' }, 90000, S, req));
+    if (['/api/screen', '/api/walk'].includes(p))
+      return json(res, 409, { error: 'Open your server on home Wi-Fi for this', fast: true, lanUrl: agent.info && agent.info.lanUrl });
     return json(res, 404, { error: 'Not found' });
   } catch (e) {
     const code = typeof e.code === 'number' && e.code >= 400 && e.code < 600 ? e.code : 500;
