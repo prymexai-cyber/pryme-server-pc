@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Pryme Server PC</title>
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#1e1e1e">
 <link rel="icon" href="/logo.svg" type="image/svg+xml">
-<script>(function(){try{var t=localStorage.getItem('pryme-theme')||'system';var d=t==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):t;document.documentElement.dataset.theme=d;}catch(e){document.documentElement.dataset.theme='dark';}})();</script>
+<script>(function(){try{var t=localStorage.getItem('pryme-theme')||'dark';var d=t==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):t;document.documentElement.dataset.theme=d;}catch(e){document.documentElement.dataset.theme='dark';}})();</script>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -47,6 +47,12 @@
   <symbol id="i-apps" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13" y="4" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="4" y="13" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13" y="13" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
   <symbol id="i-restore" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.7M4 4v5h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4.25 4.25 0 0 1-.5 8.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 11v5m0 0-2-2m2 2 2-2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14a6 6 0 0 1 3.5 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="7.5" cy="8.5" r="1.4" fill="currentColor"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9 4v16" stroke="currentColor" stroke-width="1.8"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="16" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="10" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
   <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.7" fill="currentColor"/><circle cx="12" cy="12" r="1.7" fill="currentColor"/><circle cx="12" cy="19" r="1.7" fill="currentColor"/></symbol>
 </svg>
 
@@ -87,38 +93,44 @@
 
 <!-- App -->
 <div id="app" class="app hidden">
-  <aside class="rail">
-    <div class="rail-logo" title="Pryme Server PC"><svg class="logo"><use href="#logo"/></svg></div>
-    <nav class="nav" id="nav">
-      <button data-tab="home" class="active" data-tip="Home"><svg><use href="#i-home"/></svg><span>Home</span></button>
-      <button data-tab="files" data-tip="Files"><svg><use href="#i-files"/></svg><span>Files</span></button>
-      <button data-tab="photos" data-tip="Photos"><svg><use href="#i-photo"/></svg><span>Photos</span></button>
-      <button data-tab="cloud" data-tip="Cloud Backup"><svg><use href="#i-cloud"/></svg><span>Cloud</span></button>
-      <button data-tab="live" data-tip="Live Screen"><svg><use href="#i-screen"/></svg><span>Screen</span></button>
-      <button data-tab="trash" data-tip="Trash"><svg><use href="#i-trash"/></svg><span>Trash</span></button>
-      <button data-tab="transfers" data-tip="Transfers"><svg><use href="#i-transfer"/></svg><span>Transfers</span><i class="badge hidden" id="tBadge">0</i></button>
-      <button data-tab="settings" data-tip="Settings"><svg><use href="#i-settings"/></svg><span>Settings</span></button>
-      <button id="moreBtn" class="more-btn" data-tip="More"><svg><use href="#i-dots"/></svg><span>More</span></button>
-    </nav>
-    <div class="rail-foot">
-      <button class="rail-btn" id="themeBtn" data-tip="Light / dark"><svg><use href="#i-moon"/></svg></button>
-      <button class="rail-btn" id="logoutBtn" data-tip="Sign out"><svg><use href="#i-logout"/></svg></button>
+  <aside class="side" id="side">
+    <div class="side-head">
+      <div class="avatar" id="avatar">P</div>
+      <svg class="logo side-logo" aria-label="Pryme"><use href="#logo"/></svg>
+      <b class="ell" id="whoName">Pryme</b>
+      <span class="ell" id="whoSub">Local owner account</span>
+      <div class="side-tools">
+        <button class="side-ib" id="themeBtn" title="Light / dark"><svg><use href="#i-moon"/></svg></button>
+        <button class="side-ib" id="logoutBtn" title="Sign out"><svg><use href="#i-logout"/></svg></button>
+        <button class="side-ib" id="gearBtn" title="Settings"><svg><use href="#i-settings"/></svg></button>
+      </div>
     </div>
+    <nav class="side-nav" id="nav">
+      <div class="admin-only" id="sideCp"></div>
+      <div class="side-h">Pryme Apps</div>
+      <button data-tab="home"><span class="si" style="color:#0a84ff"><svg><use href="#i-home"/></svg></span><span>Overview</span></button>
+      <button data-tab="disks"><span class="si" style="color:#98989d"><svg><use href="#i-drive"/></svg></span><span>Disks</span></button>
+      <button data-tab="files"><span class="si" style="color:#ffb340"><svg><use href="#i-files"/></svg></span><span>File Station</span></button>
+      <button data-tab="photos"><span class="si" style="color:#ff375f"><svg><use href="#i-photo"/></svg></span><span>Photos</span></button>
+      <button data-tab="cloud" class="admin-only"><span class="si" style="color:#64d2ff"><svg><use href="#i-cloud"/></svg></span><span>Cloud Backup</span></button>
+      <button data-tab="live" class="admin-only"><span class="si" style="color:#5e5ce6"><svg><use href="#i-screen"/></svg></span><span>Live Screen</span></button>
+      <button data-tab="transfers"><span class="si" style="color:#30d158"><svg><use href="#i-transfer"/></svg></span><span>Transfers</span><i class="badge hidden" id="tBadge">0</i></button>
+      <button data-tab="trash"><span class="si" style="color:#ff453a"><svg><use href="#i-trash"/></svg></span><span>Trash</span></button>
+      <button data-tab="settings"><span class="si" style="color:#8e8e93"><svg><use href="#i-settings"/></svg></span><span>Settings</span></button>
+      <button id="moreBtn" class="hidden" hidden></button>
+    </nav>
   </aside>
 
   <main class="main" id="main">
     <header class="top">
-      <div class="who">
-        <div class="avatar" id="avatar">P</div>
-        <div><b id="whoName">Pryme</b><span id="whoSub">Local owner account</span></div>
-      </div>
+      <button class="icon-btn ghost top-back" id="backBtn" title="Back"><svg><use href="#i-left"/></svg></button>
+      <div class="top-title"><h2 id="pageTitle">Overview</h2><p id="pageSub"></p></div>
       <div class="top-actions">
-        <a class="btn sm fast hidden" id="fastBtn" target="_blank" rel="noopener" title="Open your server directly on home Wi-Fi (full speed)"><svg><use href="#i-bolt"/></svg><span>Fast mode</span></a>
+        <a class="btn sm fast hidden" id="fastBtn" target="_blank" rel="noopener"><svg><use href="#i-bolt"/></svg><span>Fast mode</span></a>
         <span class="pill" id="statusPill" data-phase="offline"><span class="dot" id="sideDot"></span><span id="pillText">Offline</span></span>
       </div>
     </header>
     <div class="upd hidden" id="updBanner"></div>
-    <div class="view-head" id="viewHead"><h2 id="pageTitle">Home</h2><p id="pageSub"></p></div>
 
     <!-- HOME -->
     <section class="view active" id="view-home">
@@ -135,7 +147,7 @@
             <div class="server-info">
               <h4 id="heroTitle">Offline</h4>
               <p id="heroSub">Press the power button to wake your server.</p>
-              <div class="hero-actions">
+              <div class="hero-actions admin-only">
                 <button class="btn primary" id="btnOn"><svg><use href="#i-power"/></svg>Power On</button>
                 <button class="btn" id="btnRestart"><svg><use href="#i-restart"/></svg>Restart</button>
                 <button class="btn danger" id="btnOff"><svg><use href="#i-power"/></svg>Shut Down</button>
@@ -193,32 +205,48 @@
       </div>
     </section>
 
-    <!-- FILES -->
+    <!-- DISKS -->
+    <section class="view" id="view-disks">
+      <div class="disks-wrap" id="disksBody"></div>
+    </section>
+
+    <!-- FILES (File Station, Finder style) -->
     <section class="view" id="view-files">
-      <div class="tile files" id="filesCard">
-        <div class="ftop">
-          <nav class="crumbs" id="crumbs"></nav>
+      <div class="tile files finder" id="filesCard">
+        <div class="fwin-bar">
+          <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <button class="icon-btn ghost" id="fSideBtn" title="Show / hide sidebar"><svg><use href="#i-sidebar"/></svg></button>
+          <div class="fnav"><button class="icon-btn ghost" id="fBack" title="Back"><svg><use href="#i-left"/></svg></button><button class="icon-btn ghost" id="fFwd" title="Forward"><svg><use href="#i-right"/></svg></button></div>
+          <b class="fwin-title ell" id="fTitle">All drives</b>
           <div class="ftools">
-            <input class="search" id="fSearch" placeholder="Filter…" type="search">
-            <button class="btn sm" id="fUp" title="Upload files"><svg><use href="#i-upload"/></svg><span>Upload</span></button>
-            <button class="btn sm" id="fUpDir" title="Upload a folder"><svg><use href="#i-files"/></svg><span>Folder</span></button>
-            <button class="btn sm" id="fNew" title="New folder"><svg><use href="#i-folder-plus"/></svg><span>New</span></button>
-            <button class="icon-btn" id="fRefresh" title="Refresh"><svg><use href="#i-refresh"/></svg></button>
-            <button class="icon-btn" id="fView" title="Grid / list"><svg><use href="#i-grid"/></svg></button>
+            <input class="search" id="fSearch" placeholder="Search" type="search">
+            <button class="btn sm primary" id="fUp" title="Upload files (any size)"><svg><use href="#i-upload"/></svg><span>Upload</span></button>
+            <button class="btn sm" id="fUpDir" title="Upload a whole folder"><svg><use href="#i-files"/></svg><span>Folder</span></button>
+            <button class="icon-btn ghost" id="fNew" title="New folder"><svg><use href="#i-folder-plus"/></svg></button>
+            <button class="icon-btn ghost" id="fView" title="Grid / list"><svg><use href="#i-grid"/></svg></button>
+            <button class="icon-btn ghost" id="fRefresh" title="Refresh"><svg><use href="#i-refresh"/></svg></button>
           </div>
         </div>
-        <div class="cloud-note hidden" id="cloudNote">☁️ <b>Cloud mode</b> — browse, rename &amp; delete from anywhere. To download / upload at full speed, be on home Wi-Fi and open <a id="cloudNoteLink" target="_blank" rel="noopener">Fast mode</a>.</div>
-        <div class="selbar hidden" id="selbar">
-          <b id="selCount">0 selected</b>
-          <div class="sel-actions">
-            <button class="btn primary sm" data-act="fetch"><svg><use href="#i-pc"/></svg>Get to this PC</button>
-            <button class="btn sm" data-act="download"><svg><use href="#i-download"/></svg>Download</button>
-            <button class="btn sm" data-act="rename"><svg><use href="#i-edit"/></svg>Rename</button>
-            <button class="btn sm danger" data-act="delete"><svg><use href="#i-trash"/></svg>Delete</button>
-            <button class="icon-btn" data-act="clear" title="Clear selection"><svg><use href="#i-x"/></svg></button>
+        <div class="fbody">
+          <aside class="fside" id="fSide"></aside>
+          <div class="fmain">
+            <nav class="crumbs" id="crumbs"></nav>
+            <div class="cloud-note hidden" id="cloudNote">☁️ <b>Away from home</b> — upload, download &amp; open files of any size through Pryme Cloud. On home Wi-Fi Pryme switches to full speed by itself. <a id="cloudNoteLink" target="_blank" rel="noopener" class="hidden"></a></div>
+            <div class="selbar hidden" id="selbar">
+              <b id="selCount">0 selected</b>
+              <div class="sel-actions">
+                <button class="btn primary sm" data-act="fetch"><svg><use href="#i-pc"/></svg>Get to this PC</button>
+                <button class="btn sm" data-act="download"><svg><use href="#i-download"/></svg>Download</button>
+                <button class="btn sm" data-act="tag"><svg><use href="#i-tag"/></svg>Tag</button>
+                <button class="btn sm" data-act="rename"><svg><use href="#i-edit"/></svg>Rename</button>
+                <button class="btn sm danger" data-act="delete"><svg><use href="#i-trash"/></svg>Delete</button>
+                <button class="icon-btn" data-act="clear" title="Clear selection"><svg><use href="#i-x"/></svg></button>
+              </div>
+            </div>
+            <div class="farea" id="fArea"></div>
+            <div class="fstatus" id="fStatus"></div>
           </div>
         </div>
-        <div class="farea" id="fArea"></div>
         <div class="drop" id="drop"><div><svg><use href="#i-upload"/></svg><b>Drop to upload</b><span id="dropTo"></span></div></div>
         <input type="file" id="fileInput" multiple hidden>
         <input type="file" id="dirInput" webkitdirectory multiple hidden>
@@ -298,6 +326,11 @@
       </div>
     </section>
 
+    <!-- CONTROL PANEL (NAS admin) -->
+    <section class="view" id="view-panel">
+      <div class="cp"><div class="cp-main tile" id="cpMain"></div></div>
+    </section>
+
     <!-- SETTINGS -->
     <section class="view" id="view-settings">
       <div class="set-grid">
@@ -319,15 +352,15 @@
           <dl class="kv" id="srvInfo"></dl>
           <button class="btn danger sm" id="unlinkBtn">Unlink this PC</button>
         </div>
-        <div class="tile set set-wide" id="wakerCard">
+        <div class="tile set set-wide admin-only" id="wakerCard">
           <h4>⚡ Power On button</h4>
           <div id="wakerBody" class="small"></div>
         </div>
-        <div class="tile set set-wide" id="cloudCard">
+        <div class="tile set set-wide admin-only" id="cloudCard">
           <h4 id="cloudCardH">Pryme Cloud</h4>
           <div id="cloudCardBody" class="small"></div>
         </div>
-        <div class="tile set set-wide" id="plugCard">
+        <div class="tile set set-wide admin-only" id="plugCard">
           <h4>Smart plug (optional)</h4>
           <p class="muted small">Plug the server into a Wi-Fi smart plug and set BIOS <b>Restore on AC Power Loss → Power On</b>. Then <b>Power On</b> works even after the plug / power was switched off.</p>
           <div class="plug-grid">
@@ -350,6 +383,7 @@
           <div class="row-gap" style="margin-top:14px"><button class="btn primary" id="plSave">Save</button><button class="btn" id="plTestOn">Test ON</button><button class="btn" id="plTestOff">Test OFF</button></div>
         </div>
         <div class="tile set" id="pwCard">
+          <p class="muted small" id="pwWho" style="margin:-6px 0 12px"></p>
           <h4>Change password</h4>
           <label class="field"><span>Current password</span><input type="password" id="pwOld"></label>
           <label class="field"><span>New password</span><input type="password" id="pwNew"></label>
@@ -366,5 +400,6 @@
 <div id="viewer" class="viewer hidden"></div>
 <div id="toasts" class="toasts"></div>
 <script src="/app.js"></script>
+<script src="/panel.js"></script>
 </body>
 </html>
