@@ -29,6 +29,7 @@ fi
 
 mkdir -p "$DEST"
 cp "$HERE/agent.js" "$DEST/agent.js"
+cp "$HERE/nas.js" "$DEST/nas.js"
 rm -rf "$DEST/public" && cp -r "$HERE/../web" "$DEST/public"
 cp "$HERE/mount-drives.sh" "$DEST/mount-drives.sh" 2>/dev/null || true
 
@@ -49,6 +50,8 @@ if [ "$CH" = "y" ] || [ "$CH" = "Y" ]; then
   done
   PRYME_SET_NAME="$NAME" PRYME_SET_USER="$PUSER" PRYME_SET_PASS="$P1" node "$DEST/agent.js" --setup
 fi
+# remember this download folder (Control Panel → Firmware → "Update Pryme" uses it)
+node -e "const f='/etc/pryme/config.json',fs=require('fs');try{const c=JSON.parse(fs.readFileSync(f));c.repoDir=process.argv[1];if(process.argv[2])c.deskUser=process.argv[2];fs.writeFileSync(f,JSON.stringify(c,null,2),{mode:0o600})}catch(e){}" "$(cd "$HERE/.." && pwd)" "$DESK_USER"
 
 # ---------------- Pryme Cloud (Render) link ----------------
 echo

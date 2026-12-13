@@ -19,7 +19,7 @@ const crypto = require('crypto');
 const dgram = require('dgram');
 const { spawn, execFile } = require('child_process');
 
-const VERSION = '3.1.0';
+const VERSION = '3.2.0';
 const CONFIG_PATH = process.env.PRYME_CONFIG || '/etc/pryme/config.json';
 const BEACON_PORT = 7101;
 const DRY = process.env.PRYME_DRYRUN === '1';
@@ -237,21 +237,24 @@ execFile('sh', ['-c', 'command -v zip'], e => (hasZip = !e));
 const mime = n => MIME[path.extname(n).slice(1).toLowerCase()] || 'application/octet-stream';
 
 /* ------------------------------------------------------------------ files */
-async function list(q) {
+async function list(q, U) {
   const { v, real } = vpath(q.get('path'));
+  NAS.need(U, v, 'list');
   const ents = await fsp.readdir(real, { withFileTypes: true });
-  const items = await Promise.all(ents.filter(e => !e.name.endsWith('.pryme-part') && e.name !== '.pryme-trash').map(async e => {
+  const kid = n => (v === '/' ? '' : v) + '/' + n;
+  const items = await Promise.all(ents.filter(e => !e.name.endsWith('.pryme-part') && e.name !== '.pryme-trash' && NAS.access(U, kid(e.name))).map(async e => {
     try {
       const s = await fsp.stat(path.join(real, e.name));
       return { name: e.name, dir: s.isDirectory(), size: s.isDirectory() ? 0 : s.size, mtime: s.mtimeMs, hidden: e.name.startsWith('.') };
     } catch { return null; }
   }));
   const entries = items.filter(Boolean).sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-  return { path: v, entries, drives: v === '/' ? await driveList() : undefined };
+  return { path: v, entries, drives: v === '/' ? (await driveList()).filter(d => NAS.access(U, d.path)) : undefined, access: NAS.access(U, v) };
 }
 
-async function download(req, res, q) {
-  const { real } = vpath(q.get('path'));
+async function download(req, res, q, U) {
+  const { v: dv, real } = vpath(q.get('path'));
+  NAS.need(U, dv, 'read');
   const st = await fsp.stat(real).catch(() => null);
   if (!st) throw new HttpErr(404, 'Not found');
   const name = path.basename(real);
@@ -285,8 +288,9 @@ async function download(req, res, q) {
   res.on('close', () => s.destroy());
 }
 
-async function walk(q) {
+async function walk(q, U) {
   const { v, real } = vpath(q.get('path'));
+  NAS.need(U, v, 'read');
   const st = await fsp.stat(real).catch(() => null);
   if (!st) throw new HttpErr(404, 'Not found');
   const name = path.basename(real);
@@ -310,9 +314,10 @@ async function walk(q) {
   return { type: 'dir', name, size: total, files, dirs };
 }
 
-async function upload(req, res, q) {
-  const { real: dir } = vpath(q.get('path'));
+async function upload(req, res, q, U, ip) {
+  const { v: uv, real: dir } = vpath(q.get('path'));
   if (dir === ROOT) throw new HttpErr(400, 'Open a drive first, then upload');
+  NAS.need(U, uv, 'write');
   const parts = String(q.get('name') || '').split(/[\\/]+/).filter(Boolean);
   if (!parts.length || parts.some(s => s === '.' || s === '..')) throw new HttpErr(400, 'Invalid name');
   const target = path.join(dir, ...parts);
@@ -329,6 +334,7 @@ async function upload(req, res, q) {
     });
     await fsp.rename(tmp, target);
     photoCache.at = 0;
+    NAS.act(U, ip, 'upload', (uv === '/' ? '' : uv) + '/' + parts.join('/') + ' (' + ws.bytesWritten + ' bytes)');
   } catch (e) {
     await fsp.unlink(tmp).catch(() => {});
     throw e;
@@ -482,13 +488,30 @@ try { sessions = JSON.parse(fs.readFileSync(SESS_PATH, 'utf8')); } catch {}
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 const saveSessions = () => { try { fs.writeFileSync(SESS_PATH, JSON.stringify(sessions), { mode: 0o600 }); } catch {} };
 const cookies = req => Object.fromEntries(String(req.headers.cookie || '').split(';').map(c => c.trim().split('=')).filter(x => x[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
-function sessionOk(req) { const t = cookies(req).pryme_sid; const e = t && sessions[sha(t)]; return !!e && e > Date.now(); }
-function newSession() {
+// sessions[sha(token)] = { e: expiry, u: username }  (old builds stored just the expiry = the owner)
+const sExp = v => (typeof v === 'number' ? v : v && v.e) || 0;
+const sUser = v => (typeof v === 'number' ? cfg.username : v && v.u);
+function sessionGet(req) {
+  const t = cookies(req).pryme_sid; if (!t) return null;
+  const h = sha(t), e = sessions[h];
+  if (!e || sExp(e) <= Date.now()) return null;
+  const U = NAS.findUser(sUser(e));
+  return U && !U.disabled ? { U, h } : null;
+}
+function sessionOk(req) { return !!sessionGet(req); }
+function newSession(name) {
   const t = crypto.randomBytes(32).toString('hex'), now = Date.now();
-  for (const [k, v] of Object.entries(sessions)) if (v < now) delete sessions[k];
-  sessions[sha(t)] = now + 30 * 864e5; saveSessions();
+  for (const [k, v] of Object.entries(sessions)) if (sExp(v) < now) delete sessions[k];
+  sessions[sha(t)] = { e: now + 30 * 864e5, u: name || cfg.username }; saveSessions();
   return `pryme_sid=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${30 * 86400}`;
 }
+function dropSessions(name) {
+  const n = String(name).toLowerCase();
+  for (const [k, v] of Object.entries(sessions)) if (String(sUser(v)).toLowerCase() === n) { delete sessions[k]; NAS.live.delete(k); }
+  for (const [k, v] of NAS.live) if (String(v.user).toLowerCase() === n) NAS.live.delete(k);
+  saveSessions();
+}
+const clientIp = req => String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 function serveStatic(res, p) {
   if (p === '/') p = '/index.html';
@@ -527,18 +550,20 @@ async function localRoute(req, res, p, M) {
   if (p === '/local/handoff' && M === 'GET') {
     const q = new URL(req.url, 'http://x').searchParams, u = q.get('u') || '', e = Number(q.get('e')) || 0, s = q.get('s') || '';
     const now = Date.now(); for (const [k, t] of usedHandoffs) if (t < now) usedHandoffs.delete(k);
-    const good = cfg.cloudKey && u === cfg.username && e > now && e < now + 120000 && !usedHandoffs.has(s)
+    const HU = NAS.findUser(u);
+    const good = cfg.cloudKey && HU && !HU.disabled && e > now && e < now + 120000 && !usedHandoffs.has(s)
       && safeEq(s, crypto.createHmac('sha256', cfg.cloudKey).update(`handoff|${u}|${e}`).digest('hex'));
     if (!good) { res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store' }); return res.end(); }
     usedHandoffs.set(s, e);
-    res.writeHead(302, { Location: '/', 'Set-Cookie': newSession(), 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+    NAS.act(HU, clientIp(req), 'login', 'fast mode (from Pryme Cloud)');
+    res.writeHead(302, { Location: '/', 'Set-Cookie': newSession(HU.name), 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
     return res.end();
   }
   if (p === '/local/state') {
-    const ok = sessionOk(req), n = netInfo();
+    const sg = sessionGet(req), ok = !!sg, n = netInfo();
     const out = { configured: true, loggedIn: ok, mode: 'server', version: VERSION };
     if (ok) Object.assign(out, {
-      user: cfg.username, online: true, activeJobs: 0, plug: cfg.plug || { type: 'none' }, cloudUrl: cfg.cloudUrl || null, cloudOk: cloudState.ok,
+      user: sg.U.name, admin: !!sg.U.admin, owner: NAS.isOwner(sg.U), home: sg.U.home || null, online: true, activeJobs: 0, plug: cfg.plug || { type: 'none' }, cloudUrl: cfg.cloudUrl || null, cloudOk: cloudState.ok,
       server: { id: cfg.id, name: cfg.name, ip: n && n.ip, mac: n && n.mac, port: cfg.port },
       phase: powerState.action && Date.now() - powerState.at < 120000 ? (powerState.action === 'restart' ? 'restarting' : 'shutting-down') : 'online',
     });
@@ -547,13 +572,17 @@ async function localRoute(req, res, p, M) {
   if (p === '/local/login' && M === 'POST') {
     const b = await readBody(req);
     if (pairFails > 20) await sleep(5000);
-    if (b.username === cfg.username && safeEq(hashPass(b.password || '', cfg.salt), cfg.passHash)) { pairFails = 0; return json(res, 200, { ok: true }, { 'Set-Cookie': newSession() }); }
-    pairFails++; await sleep(800);
+    const LU = NAS.checkLogin(b.username, b.password);
+    if (LU) { pairFails = 0; NAS.loginOk(LU, clientIp(req), 'home network'); return json(res, 200, { ok: true }, { 'Set-Cookie': newSession(LU.name) }); }
+    pairFails++; NAS.loginFailed(clientIp(req), b.username, 'home network'); await sleep(800);
     return json(res, 401, { error: 'Wrong username or password' });
   }
-  if (!sessionOk(req)) return json(res, 401, { error: 'Please sign in', login: true });
+  const SG = sessionGet(req);
+  if (!SG) return json(res, 401, { error: 'Please sign in', login: true });
+  const LUser = SG.U;
   if (p === '/local/logout' && M === 'POST') {
-    const t = cookies(req).pryme_sid; if (t) { delete sessions[sha(t)]; saveSessions(); }
+    const t = cookies(req).pryme_sid; if (t) { delete sessions[sha(t)]; NAS.live.delete(sha(t)); saveSessions(); }
+    NAS.act(LUser, clientIp(req), 'logout');
     return json(res, 200, { ok: true }, { 'Set-Cookie': 'pryme_sid=; Path=/; Max-Age=0' });
   }
   if (p === '/local/wol.bat') {
@@ -564,14 +593,15 @@ async function localRoute(req, res, p, M) {
   }
   if (p === '/local/settings' && M === 'POST') {
     const b = await readBody(req);
+    if (b.plug && !LUser.admin) return json(res, 403, { error: 'Only administrators can do this' });
     if (b.plug && typeof b.plug === 'object') {
       cfg.plug = { type: PLUG_TYPES.includes(b.plug.type) ? b.plug.type : 'none', ip: String(b.plug.ip || '').trim(),
         onUrl: String(b.plug.onUrl || '').trim(), offUrl: String(b.plug.offUrl || '').trim(), cutAfterShutdown: !!b.plug.cutAfterShutdown };
     }
     if (b.newPassword) {
-      if (!safeEq(hashPass(b.oldPassword || '', cfg.salt), cfg.passHash)) return json(res, 400, { error: 'Current password is wrong' });
+      if (!safeEq(hashPass(b.oldPassword || '', LUser.salt), LUser.passHash)) return json(res, 400, { error: 'Current password is wrong' });
       if (String(b.newPassword).length < 6) return json(res, 400, { error: 'Password: min 6 characters' });
-      cfg.salt = crypto.randomBytes(16).toString('hex'); cfg.passHash = hashPass(b.newPassword, cfg.salt);
+      NAS.setPassword(LUser, b.newPassword); NAS.act(LUser, clientIp(req), 'password-changed', LUser.name);
     }
     saveConfig(cfg);
     return json(res, 200, { ok: true });
@@ -662,6 +692,7 @@ async function health() {
     { id: 'cbackup', name: 'Cloud Backup', on: cfg.cloudJobs.length > 0, last: (() => { const l = cfg.cloudJobs.map(j => j.last).filter(Boolean).sort((a, b) => b.at - a.at)[0]; return l ? { at: l.at, ok: l.ok } : null; })() },
     { id: 'ssh', name: 'Remote Terminal (SSH)', on: (await svc('ssh')) || (await svc('ssh.socket')) },
     { id: 'cockpit', name: 'Server Admin (Cockpit)', on: await svc('cockpit.socket'), url: ip ? `https://${ip}:9090` : null },
+    { id: 'pcbackup', name: 'PC Backup', on: true, url: agentStatus().lanUrl ? `irm ${agentStatus().lanUrl}/pc-backup.ps1 | iex` : null },
   ];
   healthCache = { at: Date.now(), data: { disks: await diskHealth(), services } };
   return { ...healthCache.data, safety: safetyInfo() };
@@ -738,21 +769,24 @@ setInterval(async () => { const old = (await trashItems()).filter(i => Date.now(
 /* ------------------------------------------------ photos */
 const IMG_RE = /\.(jpe?g|png|gif|webp|bmp)$/i;
 let photoCache = { key: '', at: 0, data: null };
-async function photos(b) {
+async function photos(b, U) {
   const { v, real } = vpath(b.path || '/');
-  if (photoCache.key === v && Date.now() - photoCache.at < 60000) return photoCache.data;
+  NAS.need(U, v, 'list');
+  const ckey = (U && U.name) + '|' + v;
+  if (photoCache.key === ckey && Date.now() - photoCache.at < 60000) return photoCache.data;
   const out = []; let seen = 0;
   async function rec(dReal, dV) {
     for (const e of await fsp.readdir(dReal, { withFileTypes: true }).catch(() => [])) {
       if (e.name.startsWith('.') || ++seen > 300000 || out.length >= 5000) continue;
       const pr = path.join(dReal, e.name), pv = (dV === '/' ? '' : dV) + '/' + e.name;
+      if (!NAS.access(U, pv)) continue;
       if (e.isDirectory()) await rec(pr, pv);
-      else if (IMG_RE.test(e.name)) { const s = await fsp.stat(pr).catch(() => null); if (s && s.size > 2048) out.push({ path: pv, name: e.name, size: s.size, mtime: s.mtimeMs, folder: dV }); }
+      else if (IMG_RE.test(e.name) && NAS.access(U, pv) !== 'list') { const s = await fsp.stat(pr).catch(() => null); if (s && s.size > 2048) out.push({ path: pv, name: e.name, size: s.size, mtime: s.mtimeMs, folder: dV }); }
     }
   }
   await rec(real, v);
   out.sort((a, b2) => b2.mtime - a.mtime);
-  photoCache = { key: v, at: Date.now(), data: { path: v, photos: out, total: out.length } };
+  photoCache = { key: ckey, at: Date.now(), data: { path: v, photos: out, total: out.length } };
   return photoCache.data;
 }
 const THUMB_DIR = path.join(STATE_DIR, 'thumbs');
@@ -760,8 +794,9 @@ fs.mkdirSync(THUMB_DIR, { recursive: true });
 let thumbBusy = 0; const thumbWait = [];
 const thumbSlot = () => new Promise(r => { if (thumbBusy < 2) { thumbBusy++; r(); } else thumbWait.push(r); });
 const thumbDone = () => { const n = thumbWait.shift(); if (n) n(); else thumbBusy--; };
-async function thumb(req, res, q) {
-  const { real } = vpath(q.get('path'));
+async function thumb(req, res, q, U) {
+  const { v: tv, real } = vpath(q.get('path'));
+  NAS.need(U, tv, 'read');
   const st = await fsp.stat(real).catch(() => null);
   if (!st || !st.isFile()) throw new HttpErr(404, 'Not found');
   const w = Math.min(800, Math.max(64, Number(q.get('w')) || 360));
@@ -1059,26 +1094,35 @@ async function cloudOp(b) {
 }
 
 /* --------------------------------------- operations (LAN + Pryme Cloud) */
+const NAS = require('./nas.js')({ cfg, ROOT, STATE_DIR, VERSION, HttpErr, hashPass, safeEq, saveCfg, run, driveList, diskHealth, stats, readTemp, netInfo, dropSessions, TRASH });
+const ADMIN_OPS = new Set(['input', 'power', 'snap', 'screenStatus', 'cloud']);
 const OPS = {
-  async mkdir(b) {
-    const { real } = vpath(b.path);
+  async mkdir(b, U, ip) {
+    const { v, real } = vpath(b.path);
     if (real === ROOT) throw new HttpErr(400, 'Open a drive first');
+    NAS.need(U, v, 'write');
     await fsp.mkdir(path.join(real, cleanName(b.name)));
+    NAS.act(U, ip, 'mkdir', (v === '/' ? '' : v) + '/' + b.name);
     return { ok: true };
   },
-  async rename(b) {
+  async rename(b, U, ip) {
     const { v, real } = vpath(b.path);
     if (v.split('/').length <= 2) throw new HttpErr(400, 'Drives cannot be renamed here');
+    if (!NAS.canWriteParent(U, v)) throw new HttpErr(403, 'You cannot rename this');
     const to = path.join(path.dirname(real), cleanName(b.newName));
     if (fs.existsSync(to)) throw new HttpErr(409, 'A file with that name already exists');
     await fsp.rename(real, to);
+    NAS.tagsMove(v, path.posix.join(path.posix.dirname(v), b.newName));
+    NAS.act(U, ip, 'rename', v + ' → ' + b.newName);
     return { ok: true };
   },
-  async delete(b) {
+  async delete(b, U, ip) {
     const paths = Array.isArray(b.paths) ? b.paths : [];
     for (const x of paths) {
       const { v, real } = vpath(x);
       if (v.split('/').length <= 2) throw new HttpErr(400, 'Drives cannot be deleted');
+      if (!NAS.canWriteParent(U, v)) throw new HttpErr(403, 'You cannot delete ' + path.posix.basename(v));
+      NAS.act(U, ip, 'delete', v + (b.permanent ? ' (forever)' : ' (to Trash)'));
       if (b.permanent) await fsp.rm(real, { recursive: true, force: true });
       else await moveToTrash(v);
     }
@@ -1086,11 +1130,31 @@ const OPS = {
     return { ok: true, deleted: paths.length, trash: !b.permanent };
   },
   health: () => health(),
-  trash: async () => { const items = await trashItems(); return { items, size: items.reduce((a, i) => a + (i.size || 0), 0) }; },
-  trashRestore: b => trashRestore(Array.isArray(b.ids) ? b.ids : []),
-  trashEmpty: b => trashEmpty(Array.isArray(b.ids) ? b.ids : null),
-  photos: b => photos(b),
+  trash: async (b, U) => { const items = (await trashItems()).filter(i => NAS.canWriteParent(U, i.from)); return { items, size: items.reduce((a, i) => a + (i.size || 0), 0) }; },
+  async trashRestore(b, U, ip) {
+    const mine = new Set((await OPS.trash({}, U)).items.map(i => i.id));
+    const ids = (Array.isArray(b.ids) ? b.ids : []).filter(i => mine.has(i));
+    NAS.act(U, ip, 'trash-restore', ids.length + ' item(s)');
+    return trashRestore(ids);
+  },
+  async trashEmpty(b, U, ip) {
+    const mine = (await OPS.trash({}, U)).items.map(i => i.id);
+    const ids = Array.isArray(b.ids) ? b.ids.filter(i => mine.includes(i)) : U.admin ? null : mine;
+    NAS.act(U, ip, 'trash-empty', ids ? ids.length + ' item(s)' : 'everything');
+    return trashEmpty(ids);
+  },
+  photos: (b, U) => photos(b, U),
+  pull: (b, U, ip) => pullPiece(b, U, ip),
+  push: (b, U) => pushFile(b, U),
   cloud: b => cloudOp(b || {}),
+  sys: (b, U, ip) => NAS.sysOp(b || {}, U, ip),
+  // Pryme Cloud asks the server to check a username/password (users made in User & Group can sign in there too)
+  async auth(b, U, ip) {
+    const LU = NAS.checkLogin(b.username, b.password);
+    if (!LU) { NAS.loginFailed(b.ip, b.username, 'Pryme Cloud'); throw new HttpErr(401, 'Wrong username or password'); }
+    NAS.loginOk(LU, b.ip, 'Pryme Cloud');
+    return { name: LU.name, admin: !!LU.admin };
+  },
   async input(b) {
     const evs = Array.isArray(b.events) ? b.events : [];
     const job = inputChain.then(() => runInput(evs));
@@ -1099,7 +1163,7 @@ const OPS = {
     return { ok: true };
   },
   stats: () => stats(),
-  list: b => list(new URLSearchParams({ path: b.path || '/' })),
+  list: (b, U) => list(new URLSearchParams({ path: b.path || '/' }), U),
   screenStatus: async () => ({ running: !!screen.proc, error: screen.error, hasFrame: !!screen.last, mode: hasX() ? 'desktop' : 'console', control: hasX() && hasXdotool !== false }),
   // one JPEG frame for the low-bandwidth cloud preview
   async snap() {
@@ -1144,10 +1208,80 @@ function agentStatus() {
     mdnsUrl: `http://${os.hostname()}.local${wp === 80 ? '' : ':' + (wp || cfg.port)}`,
     phase: powerState.action && Date.now() - powerState.at < 120000 ? (powerState.action === 'restart' ? 'restarting' : 'shutting-down') : 'online' };
 }
+/* Big transfers through Pryme Cloud (away from home — no Fast mode needed).
+   Uploads arrive in 8 MB pieces: the cloud holds one piece, the server fetches it and writes it in place.
+   Downloads, photos and thumbnails: the server streams the file up to the cloud, which passes it straight on. */
+function cloudGetBlob(id) {
+  return new Promise((ok, bad) => {
+    const u = new URL('/agent/blob?id=' + encodeURIComponent(id), cfg.cloudUrl);
+    const r = (u.protocol === 'https:' ? https : http).request(u, { method: 'GET', timeout: 120000, headers: { 'x-agent-key': cfg.cloudKey } }, res => {
+      const ch = []; res.on('data', d => ch.push(d));
+      res.on('end', () => (res.statusCode === 200 ? ok(Buffer.concat(ch)) : bad(new HttpErr(502, 'A piece got lost on the way — try again'))));
+    });
+    r.on('timeout', () => r.destroy(new Error('cloud timeout'))); r.on('error', bad); r.end();
+  });
+}
+async function pullPiece(b, U, ip) {
+  const { v: uv, real: dir } = vpath(b.path);
+  if (dir === ROOT) throw new HttpErr(400, 'Open a drive first, then upload');
+  NAS.need(U, uv, 'write');
+  const parts = String(b.name || '').split(/[\\/]+/).filter(Boolean);
+  if (!parts.length || parts.some(s => s === '.' || s === '..')) throw new HttpErr(400, 'Invalid name');
+  const target = path.join(dir, ...parts);
+  if (!target.startsWith(ROOT + path.sep)) throw new HttpErr(400, 'Bad path');
+  const off = Math.max(0, Number(b.off) || 0), total = Math.max(0, Number(b.total) || 0);
+  await fsp.mkdir(path.dirname(target), { recursive: true });
+  const tmp = path.join(path.dirname(target), '.' + path.basename(target) + '.pryme-part');
+  const buf = await cloudGetBlob(b.id);
+  if (buf.length !== Number(b.len)) throw new HttpErr(502, 'A piece got lost on the way — try again');
+  if (off > 0) { const st = await fsp.stat(tmp).catch(() => null); if (!st || st.size < off) throw new HttpErr(409, 'Upload was interrupted — start it again'); }
+  const fh = await fsp.open(tmp, off === 0 ? 'w' : 'r+');
+  const last = off + buf.length >= total;
+  try { if (buf.length) await fh.write(buf, 0, buf.length, off); if (last) { await fh.truncate(total); await fh.sync(); } } finally { await fh.close(); }
+  if (!last) return { ok: true, next: off + buf.length };
+  await fsp.rename(tmp, target);
+  photoCache.at = 0;
+  NAS.act(U, ip, 'upload', (uv === '/' ? '' : uv) + '/' + parts.join('/') + ' (' + total + ' bytes, via Pryme Cloud)');
+  return { ok: true, done: true };
+}
+function cloudPushRes(id) {
+  const { PassThrough } = require('stream');
+  const pt = new PassThrough({ highWaterMark: 1 << 20 });
+  pt.headersSent = false;
+  pt.setHeader = () => {};
+  pt.writeHead = (code, h = {}) => {
+    pt.headersSent = true;
+    const u = new URL('/agent/push?id=' + encodeURIComponent(id), cfg.cloudUrl);
+    const r = (u.protocol === 'https:' ? https : http).request(u, { method: 'POST',
+      headers: { 'x-agent-key': cfg.cloudKey, 'x-status': String(code), 'x-head': Buffer.from(JSON.stringify(h)).toString('base64'), 'Content-Type': 'application/octet-stream' } }, resp => resp.resume());
+    r.on('error', () => pt.destroy());
+    pt.on('error', () => r.destroy());
+    pt.pipe(r);
+    return pt;
+  };
+  return pt;
+}
+async function pushFile(b, U) {
+  const q = new URLSearchParams(String(b.query || '').replace(/^\?/, ''));
+  const fakeReq = { method: b.head ? 'HEAD' : 'GET', headers: b.range ? { range: String(b.range) } : {} };
+  const res = cloudPushRes(b.id);
+  if (b.kind === 'thumb') await thumb(fakeReq, res, q, U); else await download(fakeReq, res, q, U);
+  return { ok: true };
+}
 let cloudState = { ok: false, error: null };
 async function runCloudCmd(c) {
   let reply;
-  try { if (!OPS[c.op]) throw new HttpErr(400, 'Unknown op'); reply = { id: c.id, ok: true, data: await OPS[c.op](c.args || {}) }; }
+  try {
+    if (!OPS[c.op]) throw new HttpErr(400, 'Unknown op');
+    let U = null;
+    if (c.op !== 'auth') {
+      U = c.user ? NAS.findUser(c.user) : NAS.owner();
+      if (!U || U.disabled) throw new HttpErr(401, 'This account is disabled');
+      if (ADMIN_OPS.has(c.op) && !U.admin) throw new HttpErr(403, 'Only administrators can do this');
+      NAS.touch('cloud:' + U.name, U, c.ip, 'Pryme Cloud', c.ua);
+    }
+    reply = { id: c.id, ok: true, data: await OPS[c.op](c.args || {}, U, c.ip) };
+  }
   catch (e) { reply = { id: c.id, ok: false, error: e.message, code: typeof e.code === 'number' ? e.code : 500 }; }
   cloudPost('/agent/reply', reply, 20000).catch(() => {});
 }
@@ -1173,37 +1307,54 @@ setTimeout(cloudLoop, 1000);
 let pairFails = 0;
 const handler = async (req, res) => {
   const u = new URL(req.url, 'http://x'), q = u.searchParams, p = u.pathname, M = req.method;
+  const ip = clientIp(req);
   try {
+    if (NAS.ipBlocked(ip)) { res.writeHead(403, { 'Content-Type': 'text/plain' }); return res.end('Blocked by Pryme (IP Blocking)'); }
     if (p === '/api/ping') return json(res, 200, { ok: true, id: cfg.id, name: cfg.name, v: VERSION, uptime: os.uptime() });
+    // PC Backup setup script for Windows - the server address is filled in from the address the PC used
+    if (p === '/pc-backup.ps1') {
+      const host = String(req.headers.host || '').replace(/[^\w.\-:\[\]]/g, '');
+      return fs.readFile(path.join(PUB, 'pc-backup.ps1'), 'utf8', (e, t) => {
+        if (e) return json(res, 404, { error: 'Not found' });
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(t.replace(/__PRYME_HOST__/g, host));
+      });
+    }
     if (!p.startsWith('/api/') && !p.startsWith('/local/')) return serveStatic(res, p);
     if (p.startsWith('/local/')) return await localRoute(req, res, p, M);
 
     if (p === '/api/pair' && M === 'POST') {
       const b = await readBody(req);
       if (pairFails > 20) await sleep(5000);
-      if (b.username === cfg.username && safeEq(hashPass(b.password || '', cfg.salt), cfg.passHash)) {
-        pairFails = 0;
+      const PU = NAS.checkLogin(b.username, b.password);
+      if (PU && PU.admin) {
+        pairFails = 0; NAS.loginOk(PU, ip, 'Pryme PC app');
         const n = netInfo();
         return json(res, 200, { ok: true, apiKey: cfg.apiKey, id: cfg.id, name: cfg.name, mac: n && n.mac, ip: n && n.ip, port: cfg.port });
       }
-      pairFails++; await sleep(800);
+      pairFails++; NAS.loginFailed(ip, b.username, 'Pryme PC app'); await sleep(800);
       throw new HttpErr(401, 'Wrong username or password');
     }
 
-    if (!safeEq(req.headers['x-pryme-key'] || '', cfg.apiKey) && !sessionOk(req)) {
+    let U = null;
+    if (req.headers['x-pryme-key'] && safeEq(req.headers['x-pryme-key'], cfg.apiKey)) U = NAS.owner();
+    else { const sg = sessionGet(req); if (sg) { U = sg.U; NAS.touch(sg.h, U, ip, 'web', req.headers['user-agent']); } }
+    if (!U) {
       if (req.headers['x-pryme-key']) throw new HttpErr(401, 'Not linked — please link this PC again');
       return json(res, 401, { error: 'Please sign in', login: true });
     }
+    const admin = () => { if (!U.admin) throw new HttpErr(403, 'Only administrators can do this'); };
 
     if (p === '/api/stats') return json(res, 200, await stats());
     if (p === '/api/health') return json(res, 200, await health());
-    if (p === '/api/trash') return json(res, 200, await OPS.trash());
-    if (p === '/api/photos') return json(res, 200, await photos({ path: q.get('path') || '/' }));
-    if (p === '/api/thumb') return await thumb(req, res, q);
-    if (p === '/api/list') return json(res, 200, await list(q));
-    if (p === '/api/walk') return json(res, 200, await walk(q));
-    if (p === '/api/download' && (M === 'GET' || M === 'HEAD')) return await download(req, res, q);
-    if (p === '/api/upload' && M === 'PUT') return await upload(req, res, q);
+    if (p === '/api/trash') return json(res, 200, await OPS.trash({}, U));
+    if (p === '/api/photos') return json(res, 200, await photos({ path: q.get('path') || '/' }, U));
+    if (p === '/api/thumb') return await thumb(req, res, q, U);
+    if (p === '/api/list') return json(res, 200, await list(q, U));
+    if (p === '/api/walk') return json(res, 200, await walk(q, U));
+    if (p === '/api/download' && (M === 'GET' || M === 'HEAD')) return await download(req, res, q, U);
+    if (p === '/api/upload' && M === 'PUT') return await upload(req, res, q, U, ip);
+    if (p.startsWith('/api/screen')) admin();
     if (p === '/api/screen') return streamScreen(req, res);
     if (p === '/api/screen/snap') {
       if (!screen.last) throw new HttpErr(404, 'No frame yet');
@@ -1214,10 +1365,13 @@ const handler = async (req, res) => {
 
     if (M === 'POST') {
       const b = await readBody(req);
-      if (p === '/api/cloud') return json(res, 200, await cloudOp(b));
+      if (p === '/api/sys') return json(res, 200, await NAS.sysOp(b, U, ip));
+      if (p === '/api/cloud') { admin(); return json(res, 200, await cloudOp(b)); }
       const op = { '/api/mkdir': 'mkdir', '/api/rename': 'rename', '/api/delete': 'delete', '/api/input': 'input', '/api/trash/restore': 'trashRestore', '/api/trash/empty': 'trashEmpty' }[p];
-      if (op) return json(res, 200, await OPS[op](b));
+      if (op && ADMIN_OPS.has(op)) admin();
+      if (op) return json(res, 200, await OPS[op](b, U, ip));
       if (p === '/api/power') {
+        admin(); NAS.act(U, ip, 'power', b.action === 'restart' ? 'restart' : 'shut down');
         const action = b.action === 'restart' ? 'restart' : 'shutdown';
         json(res, 200, { ok: true, action });
         return doPower(action);
