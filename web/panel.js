@@ -8,6 +8,7 @@ const CP_SECS = [
   ['shares', 'Shared Folders', 'i-files', '#ff9f0a', 'Who can open which folder'],
   ['services', 'Services', 'i-panel', '#5e5ce6', 'File sharing, media, VPN…'],
   ['storage', 'Storage Manager', 'i-drive', '#30d158', 'Drives, space & disk health'],
+  ['backup', 'Backup', 'i-restore', '#ff9f0a', 'What goes to the Backup disk every night'],
   ['monitor', 'Resource Monitor', 'i-bolt', '#64d2ff', 'CPU, memory, network, users'],
   ['info', 'System Info', 'i-screen', '#0a84ff', 'Hardware, network & software'],
   ['firmware', 'Firmware', 'i-restart', '#32d74b', 'Pryme & system updates'],
@@ -285,6 +286,37 @@ async function secFirmware() {
   if (r.task && r.task.running) watchTask(secFirmware);
 }
 
+/* ------------------------------------------------------------ Backup (Hyper Backup style: pick folders → nightly versions on the Backup disk) */
+async function secBackup() {
+  const r = await sys('backup.get');
+  const sel = new Set(r.items);
+  acts(`<button class="btn sm" id="bkRun" ${r.running ? 'disabled' : ''}>${ico('restore')}${r.running ? 'Backing up…' : 'Back up now'}</button>`);
+  $('#bkRun').onclick = () => run(() => sys('backup.run'), 'Backup started — it runs in the background').then(() => setTimeout(secBackup, 2000), () => {});
+  const render = () => {
+    const by = {}; r.folders.forEach(f => (by[f.drive] = by[f.drive] || []).push(f));
+    const need = r.folders.filter(f => sel.has(f.path)).reduce((a, f) => a + (f.size || 0), 0), unknown = r.folders.some(f => sel.has(f.path) && f.size == null);
+    const cap = r.disk ? r.disk.total : 0, pc = cap ? Math.min(100, Math.round(need / cap * 100)) : 0;
+    const keep = $('#bkKeep') ? $('#bkKeep').value : r.keepDays;
+    body().innerHTML = `${r.health && r.health !== 'healthy' ? `<div class="card pad" style="border-color:var(--warn)"><b class="warn-txt">⚠️ The backup disk reports a health warning.</b><p class="muted small" style="margin:4px 0 0">Keep only important things on it and plan a new backup disk.</p></div>` : ''}
+      <div class="card pad"><div class="row-between"><h4>Nightly backup → Pryme-Backup</h4>${chip(r.running ? 'Running now' : r.lastResult === 'success' ? 'Last backup OK' : r.lastEnd ? 'Last backup failed' : 'Not run yet', r.running ? 'mid' : r.lastResult === 'success' ? 'good' : 'bad')}</div>
+        <p class="muted small">Every night at 02:00 the folders you tick are copied to the Backup disk. Each night is kept as its own version for ${esc(r.keepDays)} days, so you can get back a file from an earlier day. Files you delete (Windows or Pryme) go to the Trash on the Backup disk.</p>
+        <div class="dbar ${pc > 95 ? 'hot' : pc > 80 ? 'warm' : ''}"><i style="width:${pc}%"></i></div>
+        <p class="small"><b>${fmtBytes(need)}</b>${unknown ? ' + still measuring…' : ''} selected · Backup disk ${r.disk ? fmtBytes(r.disk.total) : '?'}</p>
+        ${cap && need > cap * 0.85 ? '<p class="small bad-txt">That is too much for the backup disk — untick something (versions and Trash need room too).</p>' : ''}
+        <p class="muted small">Last: ${esc(r.lastEnd || 'never')} · Next: ${esc(r.next || '—')} · Versions on disk: ${r.snapshots.length}</p></div>
+      ${Object.entries(by).map(([d, fs]) => `<h4 class="sub-h">${esc(d)}</h4><div class="list">${fs.map(f => `<label class="li" style="cursor:pointer"><input type="checkbox" data-bk="${esc(f.path)}" ${sel.has(f.path) ? 'checked' : ''}><span class="li-t"><b>${esc(f.name)}</b></span><span class="li-r muted small">${f.size == null ? 'measuring…' : fmtBytes(f.size)}</span></label>`).join('')}</div>`).join('')}
+      <div class="row-between" style="margin-top:14px;align-items:flex-end"><label class="field" style="max-width:220px;margin:0"><span>Keep versions for (days)</span><input id="bkKeep" type="number" min="3" max="90" value="${esc(keep)}"></label><button class="btn primary" id="bkSave">Save</button></div>`;
+    $$('[data-bk]', body()).forEach(c => (c.onchange = () => { c.checked ? sel.add(c.dataset.bk) : sel.delete(c.dataset.bk); render(); }));
+    $('#bkSave').onclick = () => run(() => sys('backup.set', { items: [...sel], keepDays: +$('#bkKeep').value }), 'Saved — used from tonight').then(secBackup, () => {});
+  };
+  render();
+  if (r.measuring || r.running || r.folders.some(f => f.size == null)) every(15000, async () => {
+    const n = await sys('backup.get').catch(() => null); if (!n) return;
+    n.folders.forEach(f => { const o = r.folders.find(x => x.path === f.path); if (o) o.size = f.size; });
+    Object.assign(r, { running: n.running, lastResult: n.lastResult, lastEnd: n.lastEnd, snapshots: n.snapshots, measuring: n.measuring }); render();
+  });
+}
+
 /* ------------------------------------------------------------ IP Blocking */
 async function secIp() {
   const r = await sys('ipblock');
@@ -339,5 +371,5 @@ async function secLog() {
   let t; $('#lgQ').oninput = e => { clearTimeout(t); t = setTimeout(() => { CP.logQ = e.target.value; secLog().then(() => { const q = $('#lgQ'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }); }, 400); };
 }
 
-const SECTIONS = { users: secUsers, shares: secShares, services: secServices, storage: secStorage, monitor: secMonitor, info: secInfo, firmware: secFirmware, ipblock: secIp, packages: secPackages, log: secLog };
+const SECTIONS = { backup: secBackup, users: secUsers, shares: secShares, services: secServices, storage: secStorage, monitor: secMonitor, info: secInfo, firmware: secFirmware, ipblock: secIp, packages: secPackages, log: secLog };
 window.cpOpen = cpOpen;
