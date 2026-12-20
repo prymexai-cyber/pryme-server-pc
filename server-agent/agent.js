@@ -19,7 +19,7 @@ const crypto = require('crypto');
 const dgram = require('dgram');
 const { spawn, execFile } = require('child_process');
 
-const VERSION = '3.2.0';
+const VERSION = '3.3.0';
 const CONFIG_PATH = process.env.PRYME_CONFIG || '/etc/pryme/config.json';
 const BEACON_PORT = 7101;
 const DRY = process.env.PRYME_DRYRUN === '1';
@@ -731,6 +731,24 @@ async function moveToTrash(v) {
   await fsp.rename(real, path.join(tdir, id, path.basename(real)));
   writeDurable(path.join(tdir, id + '.json'), JSON.stringify({ id, name: path.basename(real), from: vp, drive: seg[0], at: Date.now(), size, dir: st.isDirectory() }));
 }
+// Files deleted from Windows (Samba recycle bin) land in <drive>/.pryme-trash/windows/<user>/<original path>
+const WINBIN = 'windows';
+function winSrc(it) { return path.join(ROOT, it.drive, TRASH, WINBIN, Buffer.from(it.id.slice(2), 'base64url').toString()); }
+async function winItems(drive, out) {
+  const base = path.join(ROOT, drive, TRASH, WINBIN); let n = 0;
+  async function rec(d) {
+    for (const e of await fsp.readdir(d, { withFileTypes: true }).catch(() => [])) {
+      if (++n > 5000) return;
+      const f = path.join(d, e.name);
+      if (e.isDirectory()) { await rec(f); continue; }
+      const st = await fsp.lstat(f).catch(() => null); if (!st) continue;
+      const rel = path.relative(base, f), parts = rel.split(path.sep);
+      out.push({ id: 'w_' + Buffer.from(rel).toString('base64url'), name: e.name, from: '/' + drive + '/' + parts.slice(1).join('/'),
+        drive, at: Math.max(st.atimeMs, st.ctimeMs), size: st.size, dir: false, win: true, by: parts[0] });
+    }
+  }
+  await rec(base);
+}
 async function trashItems() {
   const items = [];
   for (const d of await driveList()) {
@@ -739,11 +757,16 @@ async function trashItems() {
       if (!f.endsWith('.json')) continue;
       try { items.push(JSON.parse(await fsp.readFile(path.join(tdir, f), 'utf8'))); } catch {}
     }
+    await winItems(d.name, items);
   }
   return items.sort((a, b) => b.at - a.at);
 }
+async function pruneEmpty(dir, stop) {
+  while (dir.startsWith(stop + path.sep)) { try { await fsp.rmdir(dir); } catch { return; } dir = path.dirname(dir); }
+}
 async function trashRemove(it) {
   const tdir = path.join(ROOT, it.drive, TRASH);
+  if (it.win) { const f = winSrc(it); await fsp.rm(f, { force: true }); return pruneEmpty(path.dirname(f), path.join(tdir, WINBIN)); }
   await fsp.rm(path.join(tdir, it.id), { recursive: true, force: true });
   await fsp.rm(path.join(tdir, it.id + '.json'), { force: true });
 }
@@ -753,7 +776,7 @@ async function trashRestore(ids) {
     let { real: target } = vpath(it.from);
     if (fs.existsSync(target)) { const ext = path.extname(target); target = target.slice(0, target.length - ext.length) + ' (restored)' + ext; }
     await fsp.mkdir(path.dirname(target), { recursive: true });
-    await fsp.rename(path.join(ROOT, it.drive, TRASH, it.id, it.name), target);
+    await fsp.rename(it.win ? winSrc(it) : path.join(ROOT, it.drive, TRASH, it.id, it.name), target);
     await trashRemove(it); n++;
   }
   return { ok: true, restored: n };
