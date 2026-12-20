@@ -274,10 +274,14 @@ async function secFirmware() {
       ${os.reboot ? `<p class="small warn-txt">A restart is needed to finish updates. <button class="link" id="fwReboot">Restart now</button></p>` : ''}
       ${os.list && os.list.length ? `<div class="upd-list">${os.list.slice(0, 60).map(u => `<div><b>${esc(u.pkg)}</b><span class="muted small">${esc(u.from)} → ${esc(u.to)}</span></div>`).join('')}${os.list.length > 60 ? `<div class="muted small">+ ${os.list.length - 60} more</div>` : ''}</div>
         <button class="btn primary" id="fwOs" ${r.task && r.task.running ? 'disabled' : ''}>${ico('download')}Install ${os.list.length} update${os.list.length === 1 ? '' : 's'}</button>` : `<p class="muted small">Everything is up to date.</p>`}
-      <p class="muted small">Last checked: ${esc(ago(os.lastCheck))}. Your files are not touched by updates.</p></div></div>`;
+      <p class="muted small">Last checked: ${esc(ago(os.lastCheck))}. Your files are not touched by updates.</p></div></div>
+    <div class="card pad" style="margin-top:12px"><div class="row-between"><h4>NAS+ features</h4>${chip('Big-NAS extras', 'mid')}</div>
+      <p class="muted small">Per-drive Windows shares · Recycle Bin for Windows deletes · Previous Versions · weekly bit-rot check · SMART tests · UPS plug-and-play · Pryme-Storage pool · Jellyfin · Windows logins for every user · HTTPS · Tailscale. Safe to run again any time.</p>
+      <button class="btn primary" id="fwNas" ${r.task && r.task.running ? 'disabled' : ''}>${ico('shield')}Set up / repair NAS+ features</button></div>`;
   const pb = $('#fwPryme'); if (pb) pb.onclick = async () => { if (!(await modal({ title: 'Update Pryme?', text: 'The dashboard restarts and comes back in about 10 seconds.', ok: 'Update' }))) return; run(() => sys('firmware.pryme')).then(() => { secFirmware(); }, () => {}); };
   const ob = $('#fwOs'); if (ob) ob.onclick = async () => { if (!(await modal({ title: 'Install system updates?', text: 'This can take 5–20 minutes. Keep the server on.', ok: 'Install' }))) return; run(() => sys('firmware.os')).then(() => secFirmware(), () => {}); };
   const rb = $('#fwReboot'); if (rb) rb.onclick = () => powerCmd('restart');
+  const nb = $('#fwNas'); if (nb) nb.onclick = async () => { if (!(await modal({ title: 'Set up NAS+ features?', text: 'Takes 5–15 minutes. Windows file sharing blinks once and the dashboard restarts at the end. Your files are not touched.', ok: 'Start' }))) return; run(() => sys('firmware.nasplus')).then(() => secFirmware(), () => {}); };
   if (r.task && r.task.running) watchTask(secFirmware);
 }
 
