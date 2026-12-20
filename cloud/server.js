@@ -355,17 +355,20 @@ const server = http.createServer(async (req, res) => {
       const ip = ipOf(req);
       if (blocked(ip)) return json(res, 429, { error: 'Too many tries. Wait 15 minutes.' });
       const b = await readBody(req);
+      const f2 = msg => { const f = fails.get(ip) || { n: 0, t: Date.now() }; f.n++; f.t = Date.now(); fails.set(ip, f); return json(res, 401, { error: msg, need2fa: true }); };
       if (USER && PASS && safeEq(b.username || '', USER) && safeEq(b.password || '', PASS)) {
+        // two-step login: the server keeps the secret, so it checks the code (if the server is off, the password is enough to reach the power button)
+        if (online()) { try { await rpc('check2fa', { username: USER, code: String(b.code || '').slice(0, 10) }, 15000); } catch (e) { if (e.code === 401 && /^2FA:/.test(e.message)) return f2(e.message.slice(4)); } }
         fails.delete(ip);
         return json(res, 200, { ok: true }, { ...SEC, 'Set-Cookie': cookieFor(USER, 'o') });
       }
       // other accounts live on the server (Control Panel → User & Group) — ask it
       if (online() && b.username && b.password) {
         try {
-          const r = await rpc('auth', { username: String(b.username).slice(0, 64), password: String(b.password).slice(0, 200), ip }, 15000);
+          const r = await rpc('auth', { username: String(b.username).slice(0, 64), password: String(b.password).slice(0, 200), code: String(b.code || '').slice(0, 10), ip }, 15000);
           fails.delete(ip);
           return json(res, 200, { ok: true }, { ...SEC, 'Set-Cookie': cookieFor(r.name, r.admin ? 'a' : 'u') });
-        } catch (e) { if (e.code !== 401) return json(res, 503, { error: 'Server did not answer — try again' }); }
+        } catch (e) { if (e.code === 401 && /^2FA:/.test(e.message)) return f2(e.message.slice(4)); if (e.code !== 401) return json(res, 503, { error: 'Server did not answer — try again' }); }
       } else if (b.username && USER && !safeEq(b.username, USER)) {
         await sleep(600); return json(res, 503, { error: 'Your server is off. Only the owner can sign in while it is off.' });
       }
