@@ -176,7 +176,9 @@ async function driveList() {
     try { const s = await fsp.statfs(p); total = s.blocks * s.bsize; free = s.bavail * s.bsize; } catch {}
     out.push({ name: e.name, path: '/' + e.name, total, free });
   }
-  return out.sort((a, b) => a.name.localeCompare(b.name));
+  // order: Pryme-Vault, Pryme-Core, other drives, Pryme-Backup last
+  const rank = n => (n === 'Pryme-Vault' ? 0 : n === 'Pryme-Core' ? 1 : /backup/i.test(n) ? 3 : 2);
+  return out.sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
 }
 
 async function stats() {
@@ -736,9 +738,10 @@ async function moveToTrash(v) {
 }
 // Files deleted from Windows (Samba recycle bin) land in <drive>/.pryme-trash/windows/<user>/<original path>
 const WINBIN = 'windows';
-function winSrc(it) { return path.join(ROOT, it.drive, TRASH, WINBIN, Buffer.from(it.id.slice(2), 'base64url').toString()); }
-async function winItems(drive, out) {
-  const base = path.join(ROOT, drive, TRASH, WINBIN); let n = 0;
+function winSrc(it) { return path.join(ROOT, it.loc || it.drive, TRASH, it.wbase || WINBIN, Buffer.from(it.id.slice(2), 'base64url').toString()); }
+// <loc>/.pryme-trash/windows/<user>/<path> (still on its drive)  or  Pryme-Backup/.pryme-trash/windows-from/<drive>/<user>/<path> (moved)
+async function winItems(loc, out, wbase = WINBIN, drive = loc) {
+  const base = path.join(ROOT, loc, TRASH, wbase); let n = 0;
   async function rec(d) {
     for (const e of await fsp.readdir(d, { withFileTypes: true }).catch(() => [])) {
       if (++n > 5000) return;
@@ -747,7 +750,7 @@ async function winItems(drive, out) {
       const st = await fsp.lstat(f).catch(() => null); if (!st) continue;
       const rel = path.relative(base, f), parts = rel.split(path.sep);
       out.push({ id: 'w_' + Buffer.from(rel).toString('base64url'), name: e.name, from: '/' + drive + '/' + parts.slice(1).join('/'),
-        drive, at: Math.max(st.atimeMs, st.ctimeMs), size: st.size, dir: false, win: true, by: parts[0] });
+        drive, loc, wbase, at: Math.max(st.atimeMs, st.ctimeMs), size: st.size, dir: false, win: true, by: parts[0] });
     }
   }
   await rec(base);
@@ -758,9 +761,10 @@ async function trashItems() {
     const tdir = path.join(ROOT, d.name, TRASH);
     for (const f of await fsp.readdir(tdir).catch(() => [])) {
       if (!f.endsWith('.json')) continue;
-      try { items.push(JSON.parse(await fsp.readFile(path.join(tdir, f), 'utf8'))); } catch {}
+      try { const it = JSON.parse(await fsp.readFile(path.join(tdir, f), 'utf8')); it.loc = d.name; items.push(it); } catch {}
     }
     await winItems(d.name, items);
+    for (const od of await fsp.readdir(path.join(tdir, 'windows-from')).catch(() => [])) await winItems(d.name, items, path.join('windows-from', od), od);
   }
   return items.sort((a, b) => b.at - a.at);
 }
@@ -768,8 +772,8 @@ async function pruneEmpty(dir, stop) {
   while (dir.startsWith(stop + path.sep)) { try { await fsp.rmdir(dir); } catch { return; } dir = path.dirname(dir); }
 }
 async function trashRemove(it) {
-  const tdir = path.join(ROOT, it.drive, TRASH);
-  if (it.win) { const f = winSrc(it); await fsp.rm(f, { force: true }); return pruneEmpty(path.dirname(f), path.join(tdir, WINBIN)); }
+  const tdir = path.join(ROOT, it.loc || it.drive, TRASH);
+  if (it.win) { const f = winSrc(it); await fsp.rm(f, { force: true }); return pruneEmpty(path.dirname(f), path.join(tdir, it.wbase || WINBIN)); }
   await fsp.rm(path.join(tdir, it.id), { recursive: true, force: true });
   await fsp.rm(path.join(tdir, it.id + '.json'), { force: true });
 }
@@ -779,7 +783,9 @@ async function trashRestore(ids) {
     let { real: target } = vpath(it.from);
     if (fs.existsSync(target)) { const ext = path.extname(target); target = target.slice(0, target.length - ext.length) + ' (restored)' + ext; }
     await fsp.mkdir(path.dirname(target), { recursive: true });
-    await fsp.rename(it.win ? winSrc(it) : path.join(ROOT, it.drive, TRASH, it.id, it.name), target);
+    const src = it.win ? winSrc(it) : path.join(ROOT, it.loc || it.drive, TRASH, it.id, it.name);
+    try { await fsp.rename(src, target); }
+    catch (e) { if (e.code !== 'EXDEV') throw e; await fsp.cp(src, target, { recursive: true, preserveTimestamps: true }); await fsp.rm(src, { recursive: true, force: true }); }  // trash on the Backup disk → copy back
     await trashRemove(it); n++;
   }
   return { ok: true, restored: n };

@@ -83,6 +83,7 @@ PY
     echo "   read only = $ro"
     echo "$BASE"
     [ -n "$vfs" ] && echo "   vfs objects = ${vfs# }"
+    [ "$ro" = yes ] && echo "   veto files = /.pryme-trash/"
     if [ "$rc" = yes ]; then cat <<EOF
    recycle:repository = .pryme-trash/windows/%U
    recycle:keeptree = yes
@@ -107,7 +108,7 @@ EOF
   {
     echo "# Pryme NAS+ — one share per drive (made by nas-plus-1.sh; safe to delete this file + its include line)"
     mkshare Pryme-Vault  "$ROOT/Pryme-Vault"  no  yes "$VS"
-    mkshare Pryme-Core   "$ROOT/Pryme-Core"   no  yes no
+    mkshare Pryme-Core   "$ROOT/Pryme-Core"   no  yes "$VS"
     mkshare Pryme-Backup "$ROOT/Pryme-Backup" yes no  no
     for d in "$ROOT"/*/; do            # any other drive added later
       n=$(basename "$d"); case "$n" in Pryme-Vault|Pryme-Core|Pryme-Backup|.*) continue;; esac
@@ -120,7 +121,7 @@ EOF
     systemctl reload smbd 2>/dev/null || systemctl restart smbd
     ok "Shares: \\\\$(hostname -I | awk '{print $1}')\\Pryme-Vault  \\Pryme-Core  \\Pryme-Backup (read-only)"
     ok "Recycle Bin on: files deleted from Windows go to Pryme → Trash (kept 30 days)"
-    [ "$VS" = yes ] && ok "Previous Versions on for Pryme-Vault (right-click a file → Properties → Previous Versions)"
+    [ "$VS" = yes ] && ok "Previous Versions on for Pryme-Vault + Pryme-Core folders in the backup (right-click → Properties → Previous Versions)"
     DONE+=("Per-drive Windows shares + Recycle Bin$([ "$VS" = yes ] && echo ' + Previous Versions')")
   else
     warn "Samba did not accept the new settings — undoing"; { testparm -s 2>&1 | tail -5; } || true

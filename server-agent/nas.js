@@ -380,13 +380,55 @@ module.exports = function nas(ctx) {
     const script = [
       'cd "$1" || exit 1', 'runuser -u "$2" -- git pull --ff-only || echo "(could not download the newest scripts — using the ones here)"',
       'export PRYME_AUTO=1; ok=0',
-      'for n in 1 2 3; do echo; echo "######## NAS+ phase $n ########"; if [ -f server-agent/nas-plus-$n.sh ] && bash server-agent/nas-plus-$n.sh </dev/null; then ok=$((ok+1)); fi; done',
-      'echo; echo "$ok of 3 phases finished. Pryme restarts in 3 seconds…"; [ "$ok" = 3 ]',
+      'for n in 1 2 3 4; do [ -f server-agent/nas-plus-$n.sh ] || { ok=$((ok+1)); continue; }; echo; echo "######## NAS+ phase $n ########"; if bash server-agent/nas-plus-$n.sh </dev/null; then ok=$((ok+1)); fi; done',
+      'echo; echo "$ok of 4 phases finished. Pryme restarts in 3 seconds…"; [ "$ok" = 4 ]',
     ].join('\n');
     const t = startTask('NAS+ setup', 'bash', ['-c', script, 'pryme-nasplus', info.dir, info.owner], null, async () => {
       setTimeout(() => spawn('systemctl', ['restart', 'pryme-agent'], { detached: true, stdio: 'ignore' }).unref(), 3000);
     });
     t.user = U; return taskPublic();
+  }
+
+  /* ---------------------------------------------------------------- Backup (which folders go to the Pryme-Backup disk every night) */
+  const BK_FILE = '/etc/pryme/backup.json', BK_DISK = 'Pryme-Backup';
+  const bkSizes = new Map(); let bkBusy = false;
+  function bkRead() { try { const j = JSON.parse(fs.readFileSync(BK_FILE, 'utf8')); return { items: Array.isArray(j.items) ? j.items : [], keepDays: j.keepDays || 14 }; } catch { return { items: [], keepDays: 14, missing: true }; } }
+  async function bkMeasure(paths) {
+    if (bkBusy) return; bkBusy = true;
+    try {
+      for (const v of paths) {
+        const c = bkSizes.get(v); if (c && now() - c.at < 30 * 60000) continue;
+        const r = await sh('du', ['-sb', '--exclude=.pryme-trash', path.join(ROOT, v)], { timeout: 20 * 60000 });
+        const n = parseInt(r.out, 10); bkSizes.set(v, { at: now(), bytes: isNaN(n) ? null : n });
+      }
+    } finally { bkBusy = false; }
+  }
+  async function backupGet() {
+    const conf = bkRead(), folders = [];
+    for (const d of await driveList()) {
+      if (d.name === BK_DISK) continue;
+      for (const e of await fsp.readdir(path.join(ROOT, d.name), { withFileTypes: true }).catch(() => [])) {
+        if (!e.isDirectory() || e.name.startsWith('.') || /^(lost\+found|System Volume Information|\$RECYCLE\.BIN)$/i.test(e.name)) continue;
+        const v = `/${d.name}/${e.name}`, c = bkSizes.get(v);
+        folders.push({ path: v, drive: d.name, name: e.name, size: c ? c.bytes : null, on: conf.items.includes(v) });
+      }
+    }
+    bkMeasure(folders.map(f => f.path)).catch(() => {});
+    let disk = null; try { const s = await fsp.statfs(path.join(ROOT, BK_DISK)); disk = { total: s.blocks * s.bsize, free: s.bavail * s.bsize }; } catch {}
+    const snaps = (await fsp.readdir(path.join(ROOT, BK_DISK, 'snapshots')).catch(() => [])).filter(n => /^\d{4}-\d{2}-\d{2}/.test(n)).sort().reverse();
+    const r = await sh('systemctl', ['show', 'pryme-backup.service', '-p', 'ActiveState', '-p', 'Result', '-p', 'ExecMainExitTimestamp']);
+    const prop = Object.fromEntries(r.out.split('\n').filter(Boolean).map(l => l.split(/=(.*)/s).slice(0, 2)));
+    const t = await sh('systemctl', ['show', 'pryme-backup.timer', '-p', 'NextElapseUSecRealtime']);
+    let health = null; try { const hd = (await diskHealth()) || []; const k = hd.find(x => /FUJITSU/i.test(x.model || '')) || null; health = k && k.status; } catch {}
+    return { items: conf.items, keepDays: conf.keepDays, configured: !conf.missing, folders, disk, snapshots: snaps, running: prop.ActiveState === 'activating',
+      lastResult: prop.Result || null, lastEnd: prop.ExecMainExitTimestamp || null, next: (t.out.split('=')[1] || '').trim() || null, health, measuring: bkBusy };
+  }
+  function backupSet(U, ip, b) {
+    const items = [...new Set((Array.isArray(b.items) ? b.items : []).map(vnorm))].filter(v => v.split('/').length === 3 && !v.startsWith('/' + BK_DISK + '/') && !v.includes('..'));
+    const keepDays = Math.min(90, Math.max(3, Number(b.keepDays) || 14));
+    fs.writeFileSync(BK_FILE, JSON.stringify({ items, keepDays }, null, 2));
+    act(U, ip, 'settings', `Backup list: ${items.length} folder(s), keep ${keepDays} days`);
+    return { ok: true };
   }
 
   /* ---------------------------------------------------------------- package center */
@@ -609,6 +651,9 @@ module.exports = function nas(ctx) {
       case 'firmware.os': { const t = startTask('Install system updates', 'apt-get', ['-y', '-q', '-o', 'Dpkg::Options::=--force-confold', 'upgrade']); t.user = U; act(U, ip, 'update', 'System updates started'); return { task: taskPublic() }; }
       case 'firmware.pryme': act(U, ip, 'update', 'Pryme update started'); return { task: await prymeUpdate(U) };
       case 'firmware.nasplus': act(U, ip, 'update', 'NAS+ setup started'); return { task: await nasPlusRun(U) };
+      case 'backup.get': return backupGet();
+      case 'backup.set': return backupSet(U, ip, b);
+      case 'backup.run': { await sh('systemctl', ['start', '--no-block', 'pryme-backup.service']); act(U, ip, 'update', 'Backup started by hand'); return { ok: true }; }
       case 'task': return { task: taskPublic() };
 
       case 'packages': return packages();
