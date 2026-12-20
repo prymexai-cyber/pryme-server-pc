@@ -23,6 +23,55 @@ module.exports = function nas(ctx) {
   const vnorm = v => (path.posix.normalize('/' + String(v || '/')).replace(/\/+$/, '')) || '/';
   const bad = (code, msg) => { throw new HttpErr(code, msg); };
 
+  /* ---------------------------------------------------------------- two-step login (TOTP, works with Google Authenticator) */
+  const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const b32enc = buf => { let bits = 0, val = 0, out = ''; for (const x of buf) { val = (val << 8) | x; bits += 8; while (bits >= 5) { out += B32[(val >>> (bits - 5)) & 31]; bits -= 5; } } if (bits) out += B32[(val << (5 - bits)) & 31]; return out; };
+  const b32dec = s => { let bits = 0, val = 0; const out = []; for (const c of String(s).toUpperCase().replace(/[^A-Z2-7]/g, '')) { val = (val << 5) | B32.indexOf(c); bits += 5; if (bits >= 8) { out.push((val >>> (bits - 8)) & 255); bits -= 8; } } return Buffer.from(out); };
+  function totpAt(secret, step) {
+    const msg = Buffer.alloc(8); msg.writeBigUInt64BE(BigInt(step));
+    const h = crypto.createHmac('sha1', b32dec(secret)).update(msg).digest(), o = h[h.length - 1] & 15;
+    return String(((h.readUInt32BE(o) & 0x7fffffff) % 1e6)).padStart(6, '0');
+  }
+  function totpOk(secret, code, lastStep) {
+    code = String(code || '').replace(/\D/g, ''); if (code.length !== 6) return 0;
+    const s = Math.floor(now() / 30000);
+    for (const d of [0, -1, 1]) if (s + d > (lastStep || 0) && safeEq(totpAt(secret, s + d), code)) return s + d;
+    return 0;
+  }
+  const needs2fa = U => !!(U && U.totp && U.totp.on);
+  function check2fa(U, code) {
+    if (!needs2fa(U)) return true;
+    const st = totpOk(U.totp.secret, code, U.totp.last);
+    if (!st) return false;
+    U.totp.last = st; saveCfg(); return true;
+  }
+
+  /* ---------------------------------------------------------------- Windows (SMB) logins for Pryme users */
+  // /usr/local/sbin/pryme-smbuser (made by nas-plus-3.sh) creates the matching login; each user then sees \\server\<their name>
+  function smbSync(name, pw, del) {
+    const helper = '/usr/local/sbin/pryme-smbuser';
+    if (!fs.existsSync(helper)) return;
+    const p = spawn(helper, del ? ['delete', name] : ['set', name], { stdio: ['pipe', 'ignore', 'ignore'] });
+    p.on('error', () => {}); if (!del) p.stdin.end(String(pw) + '\n'); else p.stdin.end();
+  }
+
+  /* ---------------------------------------------------------------- storage quota (user's home folder) */
+  const usage = new Map();
+  async function homeUsage(U) {
+    const c = usage.get(U.name); if (c && now() - c.at < 60000) return c.bytes;
+    let bytes = 0, n = 0;
+    async function rec(d) { for (const e of await fsp.readdir(d, { withFileTypes: true }).catch(() => [])) { if (++n > 400000) return; const f = path.join(d, e.name); if (e.isDirectory()) await rec(f); else { const s = await fsp.lstat(f).catch(() => null); if (s) bytes += s.size; } } }
+    if (U.home) await rec(path.join(ROOT, U.home));
+    usage.set(U.name, { at: now(), bytes }); return bytes;
+  }
+  async function quotaCheck(U, v, incoming) {
+    if (!U || !U.quota || !U.home) return;
+    v = vnorm(v); if (!(v === U.home || v.startsWith(U.home + '/'))) return;
+    const used = await homeUsage(U);
+    if (used + (Number(incoming) || 0) > U.quota) bad(507, `Your space is full (${(used / 1e9).toFixed(2)} of ${(U.quota / 1e9).toFixed(0)} GB used). Delete something or ask an administrator.`);
+    const c = usage.get(U.name); if (c) c.bytes += Number(incoming) || 0;
+  }
+
   /* ---------------------------------------------------------------- activity log */
   const LOG = path.join(STATE_DIR, 'activity.log');
   function act(U, ip, ev, detail) {
@@ -81,7 +130,7 @@ module.exports = function nas(ctx) {
     fails.delete(normIp(ip)); act(U, ip, 'login', via || 'web');
   }
   const userPublic = U => ({ name: U.name, admin: !!U.admin, owner: isOwner(U), disabled: !!U.disabled, desc: U.desc || '', email: U.email || '',
-    created: U.created || null, lastLogin: U.lastLogin || null, lastIp: U.lastIp || null, perms: U.perms || {}, home: U.home || null, quota: U.quota || 0 });
+    created: U.created || null, lastLogin: U.lastLogin || null, lastIp: U.lastIp || null, perms: U.perms || {}, home: U.home || null, quota: U.quota || 0, twofa: needs2fa(U) });
 
   /* ---------------------------------------------------------------- permissions */
   // access(U, "/Drive/Folder/x") → 'rw' (read+write) · 'ro' (read only) · 'list' (can only see the way to a shared folder) · null
@@ -339,6 +388,9 @@ module.exports = function nas(ctx) {
     { id: 'cockpit-machines', name: 'Cockpit Virtual Machines', pkg: 'cockpit-machines', cat: 'Utilities', desc: 'Create & run VMs from Cockpit' },
     { id: 'qemu', name: 'KVM Virtualization', pkg: 'qemu-system-x86', cat: 'Utilities', desc: 'Run Windows / Linux VMs (needs VT-x in BIOS)' },
     { id: 'docker', name: 'Docker', pkg: 'docker.io', cat: 'Utilities', desc: 'Run apps in containers' },
+    { id: 'nut', name: 'UPS support (NUT)', pkg: 'nut', cat: 'Utilities', desc: 'Safe shutdown on power cuts when a UPS is plugged in' },
+    { id: 'mergerfs', name: 'Drive pool (mergerfs)', pkg: 'mergerfs', cat: 'File sharing', desc: 'Several drives shown as one big drive' },
+    { id: 'nfs', name: 'NFS server', pkg: 'nfs-kernel-server', cat: 'File sharing', desc: 'Shares for Linux / Mac / media players' },
     { id: 'smartmontools', name: 'Disk health (SMART)', pkg: 'smartmontools', cat: 'Utilities', desc: 'Warns before a disk fails', core: true },
     { id: 'openssh', name: 'SSH server', pkg: 'openssh-server', cat: 'Utilities', desc: 'Remote command line', core: true },
     { id: 'xdotool', name: 'xdotool', pkg: 'xdotool', cat: 'Utilities', desc: 'Mouse & keyboard control in Live Screen' },
@@ -409,6 +461,9 @@ module.exports = function nas(ctx) {
       setPassword(T, b.password);
       cfg.users.push(T);
     } else if (b.password) setPassword(T, b.password);
+    if (b.password) smbSync(T.name, b.password);
+    if (b.quota !== undefined) { const g = Number(b.quota) || 0; T.quota = g > 0 ? Math.round(g * 1e9) : 0; usage.delete(T.name); }
+    if (b.reset2fa && T.totp) { delete T.totp; act(U, ip, 'settings', 'Two-step login turned off for ' + T.name); }
     if (b.desc !== undefined) T.desc = String(b.desc).slice(0, 80);
     if (b.email !== undefined) T.email = String(b.email).slice(0, 120);
     if (b.admin !== undefined && !isOwner(T)) { if (!b.admin && T.admin && adminsLeft(T) < 1) bad(400, 'Keep at least one administrator'); T.admin = !!b.admin; }
@@ -428,13 +483,13 @@ module.exports = function nas(ctx) {
     if (isOwner(T)) bad(400, 'The owner account cannot be deleted');
     if (T === U) bad(400, 'You cannot delete yourself');
     if (T.admin && adminsLeft(T) < 1) bad(400, 'Keep at least one administrator');
-    cfg.users = cfg.users.filter(u => u !== T); dropSessions(T.name); saveCfg();
+    cfg.users = cfg.users.filter(u => u !== T); dropSessions(T.name); saveCfg(); smbSync(T.name, null, true);
     act(U, ip, 'user-deleted', T.name + (T.home ? ` (files kept in ${T.home})` : ''));
     return { ok: true };
   }
 
   /* ---------------------------------------------------------------- dispatcher */
-  const PUBLIC = new Set(['whoami', 'me.password', 'tags.get', 'tags.set', 'tags.list']);
+  const PUBLIC = new Set(['whoami', 'me.password', 'me.2fa', 'me.2fa.start', 'me.2fa.confirm', 'me.2fa.off', 'me.usage', 'tags.get', 'tags.set', 'tags.list']);
   async function sysOp(b, U, ip) {
     const a = String(b.action || '');
     if (!U) bad(401, 'Please sign in');
@@ -443,9 +498,28 @@ module.exports = function nas(ctx) {
       case 'whoami': return { user: userPublic(U) };
       case 'me.password': {
         if (!safeEq(hashPass(b.old || '', U.salt), U.passHash)) bad(400, 'Current password is wrong');
-        setPassword(U, b.new); saveCfg(); act(U, ip, 'password-changed', U.name);
+        setPassword(U, b.new); saveCfg(); act(U, ip, 'password-changed', U.name); smbSync(U.name, b.new);
         return { ok: true };
       }
+      case 'me.2fa': return { on: needs2fa(U) };
+      case 'me.2fa.start': {
+        const secret = b32enc(crypto.randomBytes(20));
+        U.totpPending = secret; saveCfg();
+        const label = encodeURIComponent(`Pryme (${cfg.name || 'Server'}):${U.name}`);
+        return { secret: secret.replace(/(.{4})/g, '$1 ').trim(), uri: `otpauth://totp/${label}?secret=${secret}&issuer=Pryme&digits=6&period=30` };
+      }
+      case 'me.2fa.confirm': {
+        if (!U.totpPending) bad(400, 'Start again');
+        const st = totpOk(U.totpPending, b.code, 0);
+        if (!st) bad(400, 'That code is not right — check the time on your phone and try the newest code');
+        U.totp = { secret: U.totpPending, on: true, last: st, since: now() }; delete U.totpPending; saveCfg();
+        act(U, ip, 'settings', 'Two-step login on'); return { ok: true };
+      }
+      case 'me.2fa.off': {
+        if (!safeEq(hashPass(b.password || '', U.salt), U.passHash)) bad(400, 'Password is wrong');
+        delete U.totp; saveCfg(); act(U, ip, 'settings', 'Two-step login off'); return { ok: true };
+      }
+      case 'me.usage': return { used: await homeUsage(U), quota: U.quota || 0, home: U.home || null };
       case 'tags.get': return { tags: tagsFor(U), colors: COLORS };
       case 'tags.set': {
         const paths = (Array.isArray(b.paths) ? b.paths : []).map(vnorm), c = String(b.color || '');
@@ -557,5 +631,5 @@ module.exports = function nas(ctx) {
     }
   }
 
-  return { findUser, owner, isOwner, checkLogin, loginOk, loginFailed, ipBlocked, access, need, canWriteParent, act, touch, live, sysOp, userPublic, tagsMove, setPassword, normIp };
+  return { findUser, owner, isOwner, checkLogin, loginOk, loginFailed, ipBlocked, access, need, canWriteParent, act, touch, live, sysOp, userPublic, tagsMove, setPassword, normIp, needs2fa, check2fa, quotaCheck, smbSync };
 };

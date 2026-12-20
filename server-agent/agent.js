@@ -318,6 +318,7 @@ async function upload(req, res, q, U, ip) {
   const { v: uv, real: dir } = vpath(q.get('path'));
   if (dir === ROOT) throw new HttpErr(400, 'Open a drive first, then upload');
   NAS.need(U, uv, 'write');
+  await NAS.quotaCheck(U, uv, Number(req.headers['content-length']) || 0);
   const parts = String(q.get('name') || '').split(/[\\/]+/).filter(Boolean);
   if (!parts.length || parts.some(s => s === '.' || s === '..')) throw new HttpErr(400, 'Invalid name');
   const target = path.join(dir, ...parts);
@@ -512,7 +513,7 @@ function dropSessions(name) {
   saveSessions();
 }
 const clientIp = req => String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
 function serveStatic(res, p) {
   if (p === '/') p = '/index.html';
   const f = path.join(PUB, path.posix.normalize(p));
@@ -573,6 +574,8 @@ async function localRoute(req, res, p, M) {
     const b = await readBody(req);
     if (pairFails > 20) await sleep(5000);
     const LU = NAS.checkLogin(b.username, b.password);
+    if (LU && NAS.needs2fa(LU) && !b.code) return json(res, 401, { error: 'Enter the 6-digit code from your authenticator app', need2fa: true });
+    if (LU && !NAS.check2fa(LU, b.code)) { pairFails++; NAS.loginFailed(clientIp(req), b.username, 'home network (wrong 2-step code)'); await sleep(800); return json(res, 401, { error: 'That code is not right — try the newest one', need2fa: true }); }
     if (LU) { pairFails = 0; NAS.loginOk(LU, clientIp(req), 'home network'); return json(res, 200, { ok: true }, { 'Set-Cookie': newSession(LU.name) }); }
     pairFails++; NAS.loginFailed(clientIp(req), b.username, 'home network'); await sleep(800);
     return json(res, 401, { error: 'Wrong username or password' });
@@ -601,7 +604,7 @@ async function localRoute(req, res, p, M) {
     if (b.newPassword) {
       if (!safeEq(hashPass(b.oldPassword || '', LUser.salt), LUser.passHash)) return json(res, 400, { error: 'Current password is wrong' });
       if (String(b.newPassword).length < 6) return json(res, 400, { error: 'Password: min 6 characters' });
-      NAS.setPassword(LUser, b.newPassword); NAS.act(LUser, clientIp(req), 'password-changed', LUser.name);
+      NAS.setPassword(LUser, b.newPassword); NAS.act(LUser, clientIp(req), 'password-changed', LUser.name); NAS.smbSync(LUser.name, b.newPassword);
     }
     saveConfig(cfg);
     return json(res, 200, { ok: true });
@@ -1175,8 +1178,17 @@ const OPS = {
   async auth(b, U, ip) {
     const LU = NAS.checkLogin(b.username, b.password);
     if (!LU) { NAS.loginFailed(b.ip, b.username, 'Pryme Cloud'); throw new HttpErr(401, 'Wrong username or password'); }
+    if (NAS.needs2fa(LU) && !b.code) throw new HttpErr(401, '2FA:Enter the 6-digit code from your authenticator app');
+    if (!NAS.check2fa(LU, b.code)) { NAS.loginFailed(b.ip, b.username, 'Pryme Cloud (wrong 2-step code)'); throw new HttpErr(401, '2FA:That code is not right — try the newest one'); }
     NAS.loginOk(LU, b.ip, 'Pryme Cloud');
     return { name: LU.name, admin: !!LU.admin };
+  },
+  // owner signs in on Pryme Cloud with the Render password; if two-step login is on, the server checks the code
+  async check2fa(b) {
+    const LU = NAS.findUser(b.username); if (!LU || !NAS.needs2fa(LU)) return { ok: true };
+    if (!b.code) throw new HttpErr(401, '2FA:Enter the 6-digit code from your authenticator app');
+    if (!NAS.check2fa(LU, b.code)) throw new HttpErr(401, '2FA:That code is not right — try the newest one');
+    return { ok: true };
   },
   async input(b) {
     const evs = Array.isArray(b.events) ? b.events : [];
@@ -1253,6 +1265,7 @@ async function pullPiece(b, U, ip) {
   const target = path.join(dir, ...parts);
   if (!target.startsWith(ROOT + path.sep)) throw new HttpErr(400, 'Bad path');
   const off = Math.max(0, Number(b.off) || 0), total = Math.max(0, Number(b.total) || 0);
+  if (off === 0) await NAS.quotaCheck(U, uv, total);
   await fsp.mkdir(path.dirname(target), { recursive: true });
   const tmp = path.join(path.dirname(target), '.' + path.basename(target) + '.pryme-part');
   const buf = await cloudGetBlob(b.id);
@@ -1297,7 +1310,7 @@ async function runCloudCmd(c) {
   try {
     if (!OPS[c.op]) throw new HttpErr(400, 'Unknown op');
     let U = null;
-    if (c.op !== 'auth') {
+    if (c.op !== 'auth' && c.op !== 'check2fa') {
       U = c.user ? NAS.findUser(c.user) : NAS.owner();
       if (!U || U.disabled) throw new HttpErr(401, 'This account is disabled');
       if (ADMIN_OPS.has(c.op) && !U.admin) throw new HttpErr(403, 'Only administrators can do this');
@@ -1423,3 +1436,14 @@ startHttp(cfg.port, true);
 // Port 80 too, so laptops/phones can just type the IP (or pryme-server.local)
 const webPort = cfg.webPort === undefined ? 80 : cfg.webPort;
 if (webPort && webPort !== cfg.port) startHttp(webPort, false);
+// HTTPS on port 443 when a certificate exists (made by nas-plus-3.sh): https://<server-ip>
+(function startHttps() {
+  const dir = '/etc/pryme/tls', key = path.join(dir, 'key.pem'), crt = path.join(dir, 'cert.pem');
+  if (!fs.existsSync(key) || !fs.existsSync(crt)) return;
+  try {
+    const s = require('https').createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(crt) }, handler);
+    s.keepAliveTimeout = 65000; s.requestTimeout = 0;
+    s.on('error', e => console.warn(`HTTPS port 443 not available (${e.code})`));
+    s.listen(cfg.httpsPort || 443, '0.0.0.0', () => console.log('HTTPS on :' + (cfg.httpsPort || 443)));
+  } catch (e) { console.warn('HTTPS off: ' + e.message); }
+})();
