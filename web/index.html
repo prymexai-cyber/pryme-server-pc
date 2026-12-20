@@ -6,6 +6,11 @@
 <title>Pryme Server PC</title>
 <meta name="theme-color" content="#1e1e1e">
 <link rel="icon" href="/logo.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Pryme">
 <script>(function(){try{var t=localStorage.getItem('pryme-theme')||'dark';var d=t==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):t;document.documentElement.dataset.theme=d;}catch(e){document.documentElement.dataset.theme='dark';}})();</script>
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -73,6 +78,7 @@
       <p class="muted">Sign in to control your server.</p>
       <label class="field"><span>Username</span><input name="username" autocomplete="username" required></label>
       <label class="field"><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>
+      <label class="field hidden" id="codeField"><span>6-digit code (authenticator app)</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" pattern="[0-9 ]*"></label>
       <button class="btn primary block lg" type="submit">Sign in</button>
       <p class="form-err" id="loginErr"></p>
     </form>
@@ -283,6 +289,9 @@
         <select id="phRoot"><option value="/">All drives</option></select>
         <span class="muted small" id="phCount"></span>
         <span class="spacer"></span>
+        <span class="muted small hide-sm" id="phLast"></span>
+        <button class="btn sm primary" id="phBackup" title="Copy this phone's photos & videos to Pryme (only new ones)"><svg><use href="#i-camera"/></svg><span>Back up this phone</span></button>
+        <input type="file" id="phPick" accept="image/*,video/*" multiple hidden>
         <button class="btn sm" id="phRefresh"><svg><use href="#i-refresh"/></svg>Refresh</button>
       </div>
       <div id="phGrid" class="ph-grid"></div>
@@ -341,6 +350,14 @@
             <button data-theme="dark"><svg><use href="#i-moon"/></svg>Dark</button>
             <button data-theme="system">System</button>
           </div>
+        </div>
+        <div class="tile set" id="tfaCard">
+          <h4>🔐 Two-step login</h4>
+          <div id="tfaBody" class="small"></div>
+        </div>
+        <div class="tile set hidden" id="usageCard">
+          <h4>My space</h4>
+          <div id="usageBody" class="small"></div>
         </div>
         <div class="tile set">
           <h4>Download folder on this PC</h4>

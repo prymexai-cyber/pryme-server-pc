@@ -86,7 +86,10 @@ function userForm(u) {
       <label class="field"><span>Confirm password</span><input id="ufPw2" type="password" autocomplete="new-password"></label>
       <label class="field"><span>Email (optional)</span><input id="ufMail" value="${esc(x.email)}" type="email"></label>
       <label class="field"><span>Role</span><select id="ufRole" ${x.owner ? 'disabled' : ''}><option value="user">User — only shared folders</option><option value="admin" ${x.admin ? 'selected' : ''}>Administrator — full control</option></select></label>
+      <label class="field"><span>Space limit for their folder (GB, 0 = no limit)</span><input id="ufQuota" type="number" min="0" step="1" value="${x.quota ? Math.round(x.quota / 1e9) : 0}"></label>
+      <label class="field"><span>Two-step login</span><div class="row-between" style="min-height:34px">${x.twofa ? '<span class="chip good">On</span>' : '<span class="muted small">Off — each user turns it on in Settings</span>'}${!isNew && x.twofa ? '<label class="check"><input type="checkbox" id="uf2fa"> <span>Turn off (lost phone)</span></label>' : ''}</div></label>
     </div>
+    <p class="muted small">Windows: this user can open <code>\\\\${esc(location.hostname)}\\${esc(x.name || 'name')}</code> (their own folder) with the same username &amp; password.</p>
     ${!isNew && !x.owner && x.name !== me ? `<label class="check" style="margin:4px 0 10px"><input type="checkbox" id="ufDis" ${x.disabled ? 'checked' : ''}> <span>Disable this account (cannot sign in)</span></label>` : ''}
     <h4 class="sub-h">Folder access</h4><div id="ufPerms">${permRows(x.perms, x.admin)}</div>
     ${isNew ? `<p class="muted small">A private folder <b>Users/${esc(x.name || 'name')}</b> is made for each new user automatically.</p>` : x.home ? `<p class="muted small">My folder: <code>${esc(x.home)}</code></p>` : ''}
@@ -101,6 +104,8 @@ function userForm(u) {
     if (pw) b.password = pw;
     if (!x.owner) b.admin = $('#ufRole').value === 'admin';
     if ($('#ufDis')) b.disabled = $('#ufDis').checked;
+    b.quota = Number($('#ufQuota').value) || 0;
+    if ($('#uf2fa') && $('#uf2fa').checked) b.reset2fa = true;
     try { await sys('users.save', b); closeSheet(); toast(isNew ? `User ${b.name} created` : 'Saved', 'ok'); secUsers(); } catch (e) { toast(e.message, 'err'); }
   };
   const del = $('#ufDel');

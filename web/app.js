@@ -25,7 +25,7 @@ async function call(url, opts = {}) {
   let d = null; try { d = await r.json(); } catch {}
   if (!r.ok) {
     if (r.status === 401 && d && d.login) { showAuth(); }
-    throw new Error((d && d.error) || 'Request failed (' + r.status + ')');
+    const er = new Error((d && d.error) || 'Request failed (' + r.status + ')'); er.need2fa = !!(d && d.need2fa); throw er;
   }
   return d || {};
 }
@@ -37,14 +37,14 @@ function toast(msg, type = '') {
   const t = document.createElement('div'); t.className = 'toast ' + type; t.textContent = msg;
   $('#toasts').appendChild(t); setTimeout(() => { t.style.opacity = '0'; t.style.transition = 'opacity .3s'; setTimeout(() => t.remove(), 300); }, 3200);
 }
-function modal({ title, text = '', input = null, ok = 'OK', danger = false, cancel = 'Cancel' }) {
+function modal({ title, text = '', input = null, ok = 'OK', danger = false, cancel = 'Cancel', password = false }) {
   return new Promise(res => {
     const m = $('#modal'), c = $('#modalCard');
-    c.innerHTML = `<h3>${esc(title)}</h3>${text ? `<p>${esc(text)}</p>` : ''}${input !== null ? `<input id="mIn" value="${esc(input)}">` : ''}
+    c.innerHTML = `<h3>${esc(title)}</h3>${text ? `<p>${esc(text)}</p>` : ''}${input !== null ? `<input id="mIn" ${password ? 'type="password" autocomplete="current-password"' : ''} value="${esc(input)}">` : ''}
       <div class="acts"><button class="btn" id="mNo">${esc(cancel)}</button><button class="btn ${danger ? 'danger' : 'primary'}" id="mOk">${esc(ok)}</button></div>`;
     m.classList.remove('hidden');
     const inp = $('#mIn');
-    if (inp) { inp.focus(); const dot = input.lastIndexOf('.'); inp.setSelectionRange(0, dot > 0 ? dot : input.length); } else $('#mOk').focus();
+    if (inp) { inp.focus(); if (!password) { const dot = input.lastIndexOf('.'); inp.setSelectionRange(0, dot > 0 ? dot : input.length); } } else $('#mOk').focus();
     const done = v => { m.classList.add('hidden'); document.removeEventListener('keydown', key); res(v); };
     const key = e => { if (e.key === 'Escape') done(null); if (e.key === 'Enter') done(inp ? inp.value : true); };
     document.addEventListener('keydown', key);
@@ -113,8 +113,8 @@ function renderDisc() {
 }
 $('#loginForm').onsubmit = async e => {
   e.preventDefault(); const f = e.target; $('#loginErr').textContent = '';
-  try { await post('/local/login', { username: f.username.value.trim(), password: f.password.value }); f.password.value = ''; await refreshState(); }
-  catch (err) { $('#loginErr').textContent = err.message; }
+  try { await post('/local/login', { username: f.username.value.trim(), password: f.password.value, code: f.code ? f.code.value.trim() : '' }); f.password.value = ''; if (f.code) f.code.value = ''; $('#codeField').classList.add('hidden'); await refreshState(); }
+  catch (err) { $('#loginErr').textContent = err.message; if (err.need2fa) { $('#codeField').classList.remove('hidden'); f.code.focus(); } }
 };
 $('#setupForm').onsubmit = async e => {
   e.preventDefault(); const f = e.target; $('#setupErr').textContent = '';
@@ -145,7 +145,7 @@ function setTab(t, opt = {}) {
   if (t === 'files') { loadDir(S.path); loadTags().then(() => S.tab === 'files' && renderFiles()); }
   if (t === 'panel' && window.cpOpen) cpOpen();
   if (t === 'transfers') pollJobs();
-  if (t === 'settings') { renderSettings(); renderPlug(); }
+  if (t === 'settings') { renderSettings(); renderPlug(); render2fa(); renderUsage(); }
   if (t !== 'live') setCtl(false);
   if (t === 'home') pollStats();
   updateLive();
@@ -849,6 +849,34 @@ async function dropItems(e) {
   return out;
 }
 // Google Photos drop box: files go to <drive>/Cloud Backup/Google Photos/Imported <date>/, .zip files are unpacked there
+/* ---------------- Back up this phone: only new photos/videos, sorted into Year/Month folders ---------------- */
+function phoneDest() {
+  if (typeof S.st.home === 'string' && S.st.home) return S.st.home + '/Camera';
+  return '/Pryme-Vault/Camera Uploads/' + (S.st.user || 'Phone');
+}
+function phLastShow() { try { const t = +localStorage.getItem('pryme-phone-last'); $('#phLast').textContent = t ? 'Last backup ' + new Date(t).toLocaleDateString() : ''; } catch {} }
+async function phoneBackup(files) {
+  if (!files.length) return;
+  const base = phoneDest(), have = {}, items = []; let skip = 0;
+  toast(`Checking ${files.length} item(s)…`);
+  for (const f of files) {
+    const d = new Date(f.lastModified || Date.now()), sub = `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+    if (!have[sub]) {
+      have[sub] = {};
+      try { const r = await get('/api/list?path=' + enc(base + '/' + sub)); for (const e of r.entries || []) have[sub][e.name] = e.size; } catch {}
+    }
+    if (have[sub][f.name] === f.size) { skip++; continue; }
+    items.push({ file: f, name: sub + '/' + f.name });
+  }
+  if (!items.length) { toast(`All ${skip} already backed up ✓`, 'ok'); }
+  else { queueUploads(items, base); if (skip) toast(`${items.length} new · ${skip} already backed up`, 'ok'); }
+  try { localStorage.setItem('pryme-phone-last', Date.now()); } catch {} phLastShow();
+}
+if ($('#phBackup')) {
+  $('#phBackup').onclick = () => { if (S.phase !== 'online') return toast('Turn the server on first', 'err'); $('#phPick').click(); };
+  $('#phPick').onchange = e => { const f = [...e.target.files]; e.target.value = ''; phoneBackup(f); };
+  phLastShow();
+}
 function gpImport(items, drive) {
   if (!items.length) return;
   const d = new Date(), day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -1059,6 +1087,42 @@ function renderCloudCard() {
       ? `<p>${s.cloudOk ? '🟢 Connected' : '🟠 Connecting…'} — <a href="${esc(s.cloudUrl)}" target="_blank" rel="noopener">${esc(s.cloudUrl)}</a></p><p class="muted">Bookmark this link: it opens from anywhere, even when the server is OFF.</p>`
       : `<p>Not set up. On the server run <code>sudo bash ~/pryme-server-pc/server-agent/install.sh</code> and paste your Render URL (README section 7).</p>`;
   }
+}
+/* ---------------- two-step login (Google Authenticator / Microsoft Authenticator) ---------------- */
+const sysCall = (action, b = {}) => post('/api/sys', { action, ...b });
+function loadQr() { return window.qrcode ? Promise.resolve() : new Promise((ok, bad) => { const s = document.createElement('script'); s.src = '/qrcode.js'; s.onload = ok; s.onerror = bad; document.head.appendChild(s); }); }
+async function render2fa() {
+  const el = $('#tfaBody'); if (!el) return;
+  if (S.phase !== 'online') { el.innerHTML = '<p class="muted">Turn the server on to change this.</p>'; return; }
+  let on = false; try { on = (await sysCall('me.2fa')).on; } catch { el.innerHTML = '<p class="muted">Needs Pryme 3.3 on the server.</p>'; return; }
+  if (on) {
+    el.innerHTML = `<p><span class="chip good">On</span> Signing in asks for a 6-digit code from your phone.</p><button class="btn sm danger" id="tfaOff">Turn off</button>`;
+    $('#tfaOff').onclick = async () => { const pw = await modal({ title: 'Turn off two-step login?', text: 'Enter your password to confirm.', input: '', password: true, ok: 'Turn off', danger: true }); if (pw == null) return; try { await sysCall('me.2fa.off', { password: pw }); toast('Two-step login is off', 'ok'); render2fa(); } catch (e) { toast(e.message, 'err'); } };
+  } else {
+    el.innerHTML = `<p class="muted">Extra safety: after your password, Pryme asks for a code from an authenticator app (Google Authenticator, Microsoft Authenticator).</p><button class="btn sm primary" id="tfaOn">Turn on</button>`;
+    $('#tfaOn').onclick = async () => {
+      try {
+        const r = await sysCall('me.2fa.start'); await loadQr().catch(() => {});
+        let qr = ''; if (window.qrcode) { const q = qrcode(0, 'M'); q.addData(r.uri); q.make(); qr = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); }
+        el.innerHTML = `<ol class="tfa-steps"><li>Open your authenticator app → <b>+</b> → <b>Scan a QR code</b>.</li></ol>
+          <div class="tfa-qr">${qr}</div><p class="muted">Can't scan? Enter this key: <code class="brk">${esc(r.secret)}</code></p>
+          <ol class="tfa-steps" start="2"><li>Type the 6-digit code the app shows:</li></ol>
+          <div class="inline"><input id="tfaCode" inputmode="numeric" maxlength="7" placeholder="123456"><button class="btn primary" id="tfaOk">Confirm</button></div>
+          <button class="btn sm ghost" id="tfaCancel">Cancel</button>`;
+        $('#tfaCancel').onclick = render2fa;
+        $('#tfaOk').onclick = async () => { try { await sysCall('me.2fa.confirm', { code: $('#tfaCode').value }); toast('Two-step login is on 🔐', 'ok'); render2fa(); } catch (e) { toast(e.message, 'err'); } };
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  }
+}
+async function renderUsage() {
+  const c = $('#usageCard'); if (!c || S.phase !== 'online') return;
+  try {
+    const u = await sysCall('me.usage'); if (!u.home) { c.classList.add('hidden'); return; }
+    c.classList.remove('hidden');
+    const pct = u.quota ? Math.min(100, Math.round(u.used / u.quota * 100)) : 0;
+    $('#usageBody').innerHTML = `<p>${esc(u.home)}</p><div class="dbar ${pct > 90 ? 'hot' : pct > 75 ? 'warm' : ''}"><i style="width:${u.quota ? pct : 3}%"></i></div><p class="muted">${fmtBytes(u.used)} used${u.quota ? ' of ' + fmtBytes(u.quota) : ' · no limit'}</p>`;
+  } catch { c.classList.add('hidden'); }
 }
 function renderSettings() {
   renderCloudCard(); renderWakerCard();

@@ -817,3 +817,8 @@ body.not-admin .admin-only{display:none!important}
   .side-nav button{height:54px}
 }
 @media (min-width:761px) and (max-width:1100px){.app{grid-template-columns:270px minmax(0,1fr)} .side-nav button{font-size:15px;padding:0 18px;gap:14px}}
+/* two-step login */
+.tfa-qr{background:#fff;padding:10px;border-radius:10px;width:190px;margin:8px 0}
+.tfa-qr svg{width:100%;height:auto;display:block}
+.tfa-steps{margin:6px 0;padding-left:18px}
+#codeField input{letter-spacing:.3em;font-size:18px;text-align:center}
