@@ -47,7 +47,7 @@ else
       /^\[/{ sec=$0; next } { line=$0; sub(/^[ \t]+/, "", line) }
       line ~ /^path = / { p=line; sub(/^path = /, "", p); if (p==root || p==root"/") base=sec }
       { lines[sec]=lines[sec] "\n" line } END { print lines[base] }' \
-      | grep -vE '^(path|comment|vfs objects|recycle:|shadow:|read only|browseable) = ' | grep . | sed 's/^/   /' || true)
+      | grep -vE '^(path|comment|vfs objects|recycle:|shadow:|read only|browseable|include|hide files) = ' | grep . | sed 's/^/   /' || true)
     [ -n "$BASE" ] || BASE="   valid users = $(id -un 1000 2>/dev/null || echo pryme)
    force user = root"
     cat > /etc/samba/pryme-pool.conf <<EOF

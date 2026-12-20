@@ -26,13 +26,19 @@ if [ ! -f "$SMB" ] || ! command -v testparm >/dev/null; then
   warn "Samba is not installed — skipped"
 else
   cp "$SMB" "$SMB.pryme-backup.$(date +%s)"
+  # clean up a broken earlier attempt (self-including share file) before reading the settings
+  if ! testparm -s >/dev/null 2>&1; then
+    rm -f "$INC" /etc/samba/pryme-pool.conf; : > /etc/samba/pryme-users.conf 2>/dev/null || true
+    sed -i "\#include = $INC#d; /# Pryme NAS+ shares/d; \#include = /etc/samba/pryme-pool.conf#d; /# Pryme-Storage pool share/d" "$SMB"
+    testparm -s >/dev/null 2>&1 && ok "Repaired the Samba settings from an earlier try" || warn "Samba settings have a problem that is not from Pryme — check /etc/samba/smb.conf"
+  fi
   # settings of the existing share that covers /srv/pryme (users, masks, force user...) are copied to the new shares
   BASE=$(testparm -s 2>/dev/null | awk -v root="$ROOT" '
     /^\[/{ sec=$0; inb=0; next }
     { line=$0; sub(/^[ \t]+/, "", line) }
     line ~ /^path = / { p=line; sub(/^path = /, "", p); if (p==root || p==root"/") { inb=1; base=sec } }
     { lines[sec]=lines[sec] "\n" line }
-    END { print lines[base] }' | grep -vE '^(path|comment|vfs objects|recycle:|shadow:|read only|browseable) = ' | grep . || true)
+    END { print lines[base] }' | grep -vE '^(path|comment|vfs objects|recycle:|shadow:|read only|browseable|include|hide files) = ' | grep . || true)
   if [ -z "$BASE" ]; then BASE="valid users = $(id -un 1000 2>/dev/null || echo pryme)
 force user = root
 create mask = 0664
@@ -117,8 +123,8 @@ EOF
     [ "$VS" = yes ] && ok "Previous Versions on for Pryme-Vault (right-click a file → Properties → Previous Versions)"
     DONE+=("Per-drive Windows shares + Recycle Bin$([ "$VS" = yes ] && echo ' + Previous Versions')")
   else
-    warn "Samba did not accept the new settings — undoing"; testparm -s 2>&1 | tail -5
-    rm -f "$INC"; sed -i "\#include = $INC#d; /# Pryme NAS+ shares/d" "$SMB"
+    warn "Samba did not accept the new settings — undoing"; { testparm -s 2>&1 | tail -5; } || true
+    rm -f "$INC"; sed -i "\#include = $INC#d; /# Pryme NAS+ shares/d" "$SMB"; systemctl reload smbd 2>/dev/null || true
   fi
   # NTFS drives mounted without an owner can't be written by normal users — tell the owner
   for d in "$ROOT"/*/; do
