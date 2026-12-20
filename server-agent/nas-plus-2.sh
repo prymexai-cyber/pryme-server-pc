@@ -85,9 +85,9 @@ step "2) Jellyfin media server"
 if systemctl list-unit-files 2>/dev/null | grep -q '^jellyfin.service'; then
   ok "Already installed: http://$IP:8096"
 else
-  read -rp "   Install Jellyfin (watch your movies, music & photos on TV / phone)? [y/N]: " J < /dev/tty || J=n
+  if [ -n "${PRYME_AUTO:-}" ]; then J=${PRYME_JELLYFIN:-y}; else read -rp "   Install Jellyfin (watch your movies, music & photos on TV / phone)? [y/N]: " J < /dev/tty || J=n; fi
   if [ "$J" = y ] || [ "$J" = Y ]; then
-    curl -fsSL https://repo.jellyfin.org/install-debuntu.sh | bash
+    curl -fsSL https://repo.jellyfin.org/install-debuntu.sh -o /tmp/jellyfin-install.sh && yes '' | bash /tmp/jellyfin-install.sh || warn "Jellyfin installer failed — try later from Pryme → Package Center"
     # let Jellyfin read the Pryme drives (read-only access is enough)
     id jellyfin >/dev/null 2>&1 && for d in "$ROOT"/*/; do setfacl -R -m u:jellyfin:rX "$d" 2>/dev/null || true; done
     command -v ufw >/dev/null && ufw status | grep -q "Status: active" && ufw allow from 192.168.0.0/16 to any port 8096 proto tcp >/dev/null

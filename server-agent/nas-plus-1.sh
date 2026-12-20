@@ -368,7 +368,7 @@ else ok "Ready. Plug a USB UPS in any time — Pryme sets it up by itself and me
 DONE+=("UPS plug-and-play (safe shutdown after 5 min on battery)")
 
 # ============================================================ done
-systemctl restart pryme-agent 2>/dev/null || true
+[ -n "${PRYME_AUTO:-}" ] || systemctl restart pryme-agent 2>/dev/null || true
 echo
 echo -e "${G}Phase 1 done:${N}"; for d in "${DONE[@]}"; do echo "   • $d"; done
 command -v pryme-notify >/dev/null && pryme-notify "✅ Pryme NAS+ phase 1 ready: $(IFS=', '; echo "${DONE[*]}")" >/dev/null 2>&1 || true

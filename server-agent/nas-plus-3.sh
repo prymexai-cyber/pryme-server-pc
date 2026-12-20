@@ -15,7 +15,7 @@ G='\033[1;32m'; Y='\033[1;33m'; B='\033[1m'; N='\033[0m'
 ok()   { echo -e "   ${G}✓${N} $*"; }
 warn() { echo -e "   ${Y}!${N} $*"; }
 step() { echo; echo -e "${B}== $* ==${N}"; }
-ask()  { local a; read -rp "   $1 [y/N]: " a < /dev/tty || a=n; [ "$a" = y ] || [ "$a" = Y ]; }
+ask()  { local a; [ -n "${PRYME_AUTO:-}" ] && { echo "   $1 → no (run this script in a terminal to turn it on)"; return 1; }; read -rp "   $1 [y/N]: " a < /dev/tty || a=n; [ "$a" = y ] || [ "$a" = Y ]; }
 IP=$(hostname -I | awk '{print $1}'); HOST=$(hostname)
 DONE=()
 
@@ -82,12 +82,15 @@ if [ ! -s "$TLS/cert.pem" ]; then
   chmod 600 "$TLS/key.pem"
 fi
 command -v ufw >/dev/null && ufw status | grep -q "Status: active" && ufw allow from 192.168.0.0/16 to any port 443 proto tcp >/dev/null || true
+if [ -n "${PRYME_AUTO:-}" ]; then ok "Certificate ready — https://$IP starts when Pryme restarts at the end"; DONE+=("HTTPS (https://$IP)")
+else
 systemctl restart pryme-agent 2>/dev/null || true
 sleep 2
 if curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1/" | grep -qE '^(200|302|401)$'; then
   ok "https://$IP works (first time the browser warns 'not private' — it's your own certificate: Advanced → Continue)"
   DONE+=("HTTPS (https://$IP)")
 else warn "HTTPS did not answer yet — it starts after the Pryme update (agent.js 3.3)"; fi
+fi
 
 # ============================================================ 3) Tailscale
 step "3) Tailscale VPN (full speed from anywhere)"
@@ -97,7 +100,8 @@ if tailscale status >/dev/null 2>&1; then
   ok "Connected: $(tailscale ip -4 2>/dev/null | head -1)  — install Tailscale on your phone/laptop with the same account"
 else
   echo "   Open the link below on your phone or PC and sign in (Google / Microsoft / Apple):"
-  timeout 600 tailscale up --ssh=false || warn "Not finished — run 'sudo tailscale up' later"
+  if [ -n "${PRYME_AUTO:-}" ]; then timeout 45 tailscale up --ssh=false || warn "Open the link above to finish — Tailscale connects as soon as you sign in"
+  else timeout 600 tailscale up --ssh=false || warn "Not finished — run 'sudo tailscale up' later"; fi
   tailscale status >/dev/null 2>&1 && ok "Connected: $(tailscale ip -4 | head -1)"
 fi
 tailscale status >/dev/null 2>&1 && DONE+=("Tailscale VPN ($(tailscale ip -4 | head -1))")

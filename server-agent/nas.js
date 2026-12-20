@@ -372,6 +372,23 @@ module.exports = function nas(ctx) {
     t.user = U; return taskPublic();
   }
 
+  // NAS+ features (per-drive shares, recycle bin, versions, bit-rot check, UPS, pool, Jellyfin, Windows logins, HTTPS, Tailscale)
+  async function nasPlusRun(U) {
+    if (task && task.running) bad(409, 'Another job is running — wait for it to finish');
+    const info = await repoInfo();
+    if (!info.dir) bad(400, 'Pryme does not know where its download folder is. Run install.sh once from your pryme-server-pc folder.');
+    const script = [
+      'cd "$1" || exit 1', 'runuser -u "$2" -- git pull --ff-only || echo "(could not download the newest scripts — using the ones here)"',
+      'export PRYME_AUTO=1; ok=0',
+      'for n in 1 2 3; do echo; echo "######## NAS+ phase $n ########"; if [ -f server-agent/nas-plus-$n.sh ] && bash server-agent/nas-plus-$n.sh </dev/null; then ok=$((ok+1)); fi; done',
+      'echo; echo "$ok of 3 phases finished. Pryme restarts in 3 seconds…"; [ "$ok" = 3 ]',
+    ].join('\n');
+    const t = startTask('NAS+ setup', 'bash', ['-c', script, 'pryme-nasplus', info.dir, info.owner], null, async () => {
+      setTimeout(() => spawn('systemctl', ['restart', 'pryme-agent'], { detached: true, stdio: 'ignore' }).unref(), 3000);
+    });
+    t.user = U; return taskPublic();
+  }
+
   /* ---------------------------------------------------------------- package center */
   const PKGS = [
     { id: 'samba', name: 'Windows File Sharing', pkg: 'samba', cat: 'File sharing', desc: 'Your drives as a network drive in File Explorer', core: true },
@@ -591,6 +608,7 @@ module.exports = function nas(ctx) {
       case 'firmware.check': { const t = startTask('Check for updates', 'apt-get', ['update', '-q']); t.user = U; return { task: taskPublic() }; }
       case 'firmware.os': { const t = startTask('Install system updates', 'apt-get', ['-y', '-q', '-o', 'Dpkg::Options::=--force-confold', 'upgrade']); t.user = U; act(U, ip, 'update', 'System updates started'); return { task: taskPublic() }; }
       case 'firmware.pryme': act(U, ip, 'update', 'Pryme update started'); return { task: await prymeUpdate(U) };
+      case 'firmware.nasplus': act(U, ip, 'update', 'NAS+ setup started'); return { task: await nasPlusRun(U) };
       case 'task': return { task: taskPublic() };
 
       case 'packages': return packages();
