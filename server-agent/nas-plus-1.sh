@@ -244,9 +244,9 @@ fi
 # ============================================================ 6) UPS plug-and-play
 step "6) UPS support (plug-and-play)"
 DEBIAN_FRONTEND=noninteractive apt-get install -y nut nut-client nut-server >/dev/null
-NUTVER=$(upsd -V 2>&1 | grep -oE '[0-9]+\.[0-9]+' | head -1 || echo 2.8)
+NUTVER=$( (upsd -V 2>&1 || true) | grep -oE '[0-9]+\.[0-9]+' | head -1 || true); NUTVER=${NUTVER:-2.8}
 ROLE=primary; [ "$(printf '%s\n' "$NUTVER" 2.8 | sort -V | head -1)" = 2.8 ] || ROLE=master
-UPW=$(grep -s '^ *password' /etc/nut/upsd.users | awk '{print $3}' | head -1); [ -n "$UPW" ] || UPW=$(head -c 18 /dev/urandom | base64 | tr -dc A-Za-z0-9 | cut -c1-20)
+UPW=$( (grep -s '^ *password' /etc/nut/upsd.users || true) | awk '{print $3}' | head -1); [ -n "$UPW" ] || UPW=$(head -c 18 /dev/urandom | base64 | tr -dc A-Za-z0-9 | cut -c1-20)
 grep -qs '^\[ups\]' /etc/nut/ups.conf || echo "MODE=none" > /etc/nut/nut.conf
 cat > /etc/nut/upsd.conf <<'EOF'
 LISTEN 127.0.0.1 3493
@@ -369,7 +369,7 @@ EOF
 udevadm control --reload-rules 2>/dev/null || true
 systemctl daemon-reload; systemctl enable --now pryme-ups-notify.path >/dev/null
 if grep -qs '^\[ups\]' /etc/nut/ups.conf; then /usr/local/sbin/pryme-ups-setup; ok "UPS already set up — restarted"
-elif nut-scanner -U -q 2>/dev/null | grep -q driver; then /usr/local/sbin/pryme-ups-setup; ok "UPS found and set up"
+elif (nut-scanner -U -q 2>/dev/null || true) | grep -q driver; then /usr/local/sbin/pryme-ups-setup; ok "UPS found and set up"
 else ok "Ready. Plug a USB UPS in any time — Pryme sets it up by itself and messages your phone."; fi
 DONE+=("UPS plug-and-play (safe shutdown after 5 min on battery)")
 
